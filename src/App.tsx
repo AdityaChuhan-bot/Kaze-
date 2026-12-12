@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DesktopClock } from './components/DesktopClock';
-import { DynamicIsland, IslandAlert } from './components/DynamicIsland';
+import { DynamicIsland } from './components/DynamicIsland';
 import { WallpaperCanvas, WallpaperCanvasHandle } from './components/WallpaperCanvas';
 import { BUILTIN_SCENES, SCENE_MAP } from './engine/scenes';
+import { useIslandActivities } from './hooks/useIslandActivities';
 import {
+  ActiveSource,
   BuiltInSceneId,
   EngineStats,
+  FileShelfItem,
+  IslandAlert,
+  UploadedImageItem,
   UploadedVideoItem,
   WallpaperConfig,
 } from './types/wallpaper';
 
-const STORAGE_KEY = 'kaze_ascii_wallpaper_v1';
+const STORAGE_KEY = 'kaze_ascii_wallpaper_v3';
 
 const DEFAULT_CONFIG: WallpaperConfig = {
   activeSource: { type: 'scene', id: 'sakura-dusk' },
@@ -24,8 +29,10 @@ const DEFAULT_CONFIG: WallpaperConfig = {
   parallax: true,
   isPlaying: true,
   zenMode: false,
-  showClock: false,
+  idleAutoDim: true,
+  islandSkin: 'glass',
   notchStyle: 'floating',
+  showClock: false,
   videoMuted: true,
   videoLoop: true,
   videoPlaybackRate: 1,
@@ -45,23 +52,26 @@ function loadSavedConfig(): WallpaperConfig {
     if (!raw) return baseConfig;
     const parsed = JSON.parse(raw) as Partial<WallpaperConfig>;
 
-    const safeSource =
+    const safeSource: ActiveSource =
       parsed.activeSource &&
       parsed.activeSource.type === 'scene' &&
       SCENE_MAP[parsed.activeSource.id]
         ? parsed.activeSource
         : baseConfig.activeSource;
 
-    const safeFilter =
-      safeSource.type === 'scene' && parsed.colorFilter === 'original'
-        ? 'scene'
-        : parsed.colorFilter ?? baseConfig.colorFilter;
+    const validFilters = new Set(['scene', 'original', 'monochrome', 'sakura', 'matrix', 'amber']);
+    const rawFilter =
+      parsed.colorFilter && validFilters.has(parsed.colorFilter)
+        ? parsed.colorFilter
+        : baseConfig.colorFilter;
+    const safeFilter = safeSource.type === 'scene' && rawFilter === 'original' ? 'scene' : rawFilter;
 
     return {
       ...baseConfig,
       ...parsed,
       activeSource: safeSource,
       colorFilter: safeFilter,
+      islandSkin: parsed.islandSkin === 'oled' ? 'oled' : 'glass',
       notchStyle: parsed.notchStyle === 'docked' ? 'docked' : 'floating',
       isPlaying: true,
     };
@@ -73,10 +83,13 @@ function loadSavedConfig(): WallpaperConfig {
 export default function App() {
   const [config, setConfig] = useState<WallpaperConfig>(loadSavedConfig);
   const [videos, setVideos] = useState<UploadedVideoItem[]>([]);
+  const [images, setImages] = useState<UploadedImageItem[]>([]);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [liveAlert, setLiveAlert] = useState<IslandAlert | null>(null);
+  const [externalMediaTitle, setExternalMediaTitle] = useState<string | null>(null);
   const [videoProgress, setVideoProgress] = useState({ current: 0, duration: 0 });
   const [stats, setStats] = useState<EngineStats>({
     fps: 60,
@@ -90,7 +103,9 @@ export default function App() {
   const canvasHandleRef = useRef<WallpaperCanvasHandle | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoNode, setVideoNode] = useState<HTMLVideoElement | null>(null);
+  const [imageNode, setImageNode] = useState<HTMLImageElement | null>(null);
   const alertTimerRef = useRef<number | null>(null);
+  const alertSeqRef = useRef(0);
   const dragCounterRef = useRef(0);
 
   const activeVideo = useMemo(() => {
@@ -98,17 +113,49 @@ export default function App() {
     return videos.find((v) => v.id === config.activeSource.id) ?? null;
   }, [config.activeSource, videos]);
 
-  const showAlert = useCallback((alert: IslandAlert) => {
-    setLiveAlert(alert);
+  const activeImage = useMemo(() => {
+    if (config.activeSource.type !== 'image') return null;
+    return images.find((img) => img.id === config.activeSource.id) ?? null;
+  }, [config.activeSource, images]);
+
+  const dismissAlert = useCallback(() => {
     if (alertTimerRef.current !== null) {
       window.clearTimeout(alertTimerRef.current);
+      alertTimerRef.current = null;
     }
-    alertTimerRef.current = window.setTimeout(() => {
-      setLiveAlert(null);
-    }, 1850);
+    setLiveAlert(null);
   }, []);
 
-  // Persist user preferences in localStorage
+  const showAlert = useCallback((alert: Omit<IslandAlert, 'id'>) => {
+    const id = ++alertSeqRef.current;
+    setLiveAlert({ ...alert, id });
+    if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
+    // Low-battery actionable alerts linger briefly longer (4.5s), micro-alerts last 1.8s
+    const ttl = alert.actionLabel ? 4500 : 1800;
+    alertTimerRef.current = window.setTimeout(() => {
+      setLiveAlert((cur) => (cur?.id === id ? null : cur));
+    }, ttl);
+  }, []);
+
+  const enableEcoFromAlert = useCallback(() => {
+    setConfig((prev) => ({ ...prev, performance: 'eco' }));
+    showAlert({ label: 'Eco 30 FPS Enabled', kind: 'eco', accent: '#34d399' });
+  }, [showAlert]);
+
+  const activities = useIslandActivities({
+    onAlert: showAlert,
+    onEnableEco: enableEcoFromAlert,
+  });
+
+  // Optional Electron desktop media session bridge
+  useEffect(() => {
+    if (!window.electronAPI?.onMediaMetadata) return;
+    return window.electronAPI.onMediaMetadata((meta) => {
+      setExternalMediaTitle(meta.title || null);
+    });
+  }, []);
+
+  // Persist user settings in localStorage
   useEffect(() => {
     try {
       const toStore: WallpaperConfig = {
@@ -120,25 +167,24 @@ export default function App() {
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [config]);
 
-  // Clean up object URLs on unmount
+  // Cleanup object URLs on unmount
   const videosRef = useRef(videos);
   videosRef.current = videos;
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   useEffect(() => {
     return () => {
-      for (const clip of videosRef.current) {
-        URL.revokeObjectURL(clip.url);
-      }
-      if (alertTimerRef.current !== null) {
-        window.clearTimeout(alertTimerRef.current);
-      }
+      videosRef.current.forEach((v) => URL.revokeObjectURL(v.url));
+      imagesRef.current.forEach((img) => URL.revokeObjectURL(img.url));
+      if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
     };
   }, []);
 
-  // Sync hidden <video> playback with active clip and config
+  // Sync hidden HTML5 video element
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -178,13 +224,25 @@ export default function App() {
     config.videoPlaybackRate,
   ]);
 
-  // Track fullscreen changes
+  // Sync static HTMLImageElement for image-to-ASCII mode
   useEffect(() => {
-    const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+    if (!activeImage) {
+      setImageNode(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      setImageNode(img);
+      canvasHandleRef.current?.requestFrame();
     };
-    document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+    img.src = activeImage.url;
+  }, [activeImage]);
+
+  // Track Fullscreen API state
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
   const updateConfig = useCallback((patch: Partial<WallpaperConfig>) => {
@@ -200,11 +258,7 @@ export default function App() {
         colorFilter: prev.colorFilter === 'original' ? 'scene' : prev.colorFilter,
         isPlaying: true,
       }));
-      showAlert({
-        title: meta.name,
-        subtitle: meta.category === 'anime' ? 'Anime Landscape' : 'Minimalist Landscape',
-        accent: meta.accent,
-      });
+      showAlert({ label: meta.name, kind: 'scene', accent: meta.accent });
     },
     [showAlert],
   );
@@ -220,97 +274,194 @@ export default function App() {
         isPlaying: true,
       }));
       showAlert({
-        title: target.name.replace(/\.[^/.]+$/, ''),
-        subtitle: 'Custom Video · ASCII Live',
+        label: target.name.replace(/\.[^/.]+$/, ''),
+        kind: 'video',
         accent: '#38bdf8',
       });
     },
     [videos, showAlert],
   );
 
-  const handleCycleSource = useCallback(
-    (direction: 1 | -1 = 1) => {
-      const sources: Array<
-        { type: 'scene'; id: BuiltInSceneId } | { type: 'video'; id: string }
-      > = [
-        ...BUILTIN_SCENES.map((s) => ({ type: 'scene' as const, id: s.id })),
-        ...videos.map((v) => ({ type: 'video' as const, id: v.id })),
-      ];
-
-      const currentIdx = sources.findIndex(
-        (item) =>
-          item.type === config.activeSource.type && item.id === config.activeSource.id,
-      );
-      const nextIdx = (currentIdx + direction + sources.length) % sources.length;
-      const next = sources[nextIdx];
-
-      if (next.type === 'scene') {
-        handleSelectScene(next.id);
-      } else {
-        handleSelectVideo(next.id);
-      }
-    },
-    [config.activeSource, videos, handleSelectScene, handleSelectVideo],
-  );
-
-  const handleUploadFiles = useCallback(
-    (fileList: FileList | File[]) => {
-      const files = Array.from(fileList).filter((f) => f.type.startsWith('video/'));
-      if (files.length === 0) {
-        showAlert({
-          title: 'Unsupported File',
-          subtitle: 'Drop an MP4, WebM, or MOV video',
-          accent: '#fb7185',
-        });
-        return;
-      }
-
-      const created: UploadedVideoItem[] = files.map((file) => ({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        name: file.name,
-        url: URL.createObjectURL(file),
-        sizeBytes: file.size,
-        duration: 0,
-        width: 0,
-        height: 0,
-        addedAt: Date.now(),
-      }));
-
-      setVideos((prev) => [...created, ...prev]);
-
-      created.forEach((item) => {
-        const probe = document.createElement('video');
-        probe.preload = 'metadata';
-        probe.src = item.url;
-        probe.onloadedmetadata = () => {
-          setVideos((prev) =>
-            prev.map((v) =>
-              v.id === item.id
-                ? {
-                    ...v,
-                    duration: Number.isFinite(probe.duration) ? probe.duration : 0,
-                    width: probe.videoWidth,
-                    height: probe.videoHeight,
-                  }
-                : v,
-            ),
-          );
-          probe.removeAttribute('src');
-        };
-      });
-
-      const first = created[0];
+  const handleSelectImage = useCallback(
+    (id: string) => {
+      const target = images.find((img) => img.id === id);
+      if (!target) return;
       setConfig((prev) => ({
         ...prev,
-        activeSource: { type: 'video', id: first.id },
+        activeSource: { type: 'image', id },
         colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
         isPlaying: true,
       }));
       showAlert({
-        title: first.name.replace(/\.[^/.]+$/, ''),
-        subtitle: 'Playing locally in ASCII',
-        accent: '#38bdf8',
+        label: target.name.replace(/\.[^/.]+$/, ''),
+        kind: 'scene',
+        accent: '#f472b6',
       });
+    },
+    [images, showAlert],
+  );
+
+  const handleCycleSource = useCallback(
+    (direction: 1 | -1 = 1) => {
+      const sources: ActiveSource[] = [
+        ...BUILTIN_SCENES.map((s) => ({ type: 'scene' as const, id: s.id })),
+        ...videos.map((v) => ({ type: 'video' as const, id: v.id })),
+        ...images.map((img) => ({ type: 'image' as const, id: img.id })),
+      ];
+
+      const idx = sources.findIndex(
+        (item) => item.type === config.activeSource.type && item.id === config.activeSource.id,
+      );
+      const next = sources[(idx + direction + sources.length) % sources.length];
+
+      if (next.type === 'scene') handleSelectScene(next.id);
+      else if (next.type === 'video') handleSelectVideo(next.id);
+      else handleSelectImage(next.id);
+    },
+    [config.activeSource, videos, images, handleSelectScene, handleSelectVideo, handleSelectImage],
+  );
+
+  const handleUploadWallpaperFiles = useCallback(
+    (fileList: FileList | File[]) => {
+      const all = Array.from(fileList);
+      const videoFiles = all.filter((f) => f.type.startsWith('video/'));
+      const imageFiles = all.filter((f) => f.type.startsWith('image/'));
+
+      if (videoFiles.length === 0 && imageFiles.length === 0) {
+        // Non-media file dropped onto wallpaper zone -> pin gently to File Shelf instead
+        if (all.length > 0) activities.pinFilesToShelf(all);
+        return;
+      }
+
+      if (videoFiles.length > 0) {
+        const created: UploadedVideoItem[] = videoFiles.map((file) => ({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          url: URL.createObjectURL(file),
+          sizeBytes: file.size,
+          duration: 0,
+          width: 0,
+          height: 0,
+          addedAt: Date.now(),
+        }));
+        setVideos((prev) => [...created, ...prev]);
+
+        created.forEach((item) => {
+          const probe = document.createElement('video');
+          probe.preload = 'metadata';
+          probe.src = item.url;
+          probe.onloadedmetadata = () => {
+            setVideos((prev) =>
+              prev.map((v) =>
+                v.id === item.id
+                  ? {
+                      ...v,
+                      duration: Number.isFinite(probe.duration) ? probe.duration : 0,
+                      width: probe.videoWidth,
+                      height: probe.videoHeight,
+                    }
+                  : v,
+              ),
+            );
+            probe.removeAttribute('src');
+          };
+        });
+
+        const first = created[0];
+        setConfig((prev) => ({
+          ...prev,
+          activeSource: { type: 'video', id: first.id },
+          colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
+          isPlaying: true,
+        }));
+        showAlert({
+          label: first.name.replace(/\.[^/.]+$/, ''),
+          sublabel: 'Playing video in ASCII',
+          kind: 'video',
+          accent: '#38bdf8',
+        });
+        return;
+      }
+
+      const createdImages: UploadedImageItem[] = imageFiles.map((file) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name,
+        url: URL.createObjectURL(file),
+        sizeBytes: file.size,
+        addedAt: Date.now(),
+      }));
+      setImages((prev) => [...createdImages, ...prev]);
+
+      const firstImg = createdImages[0];
+      setConfig((prev) => ({
+        ...prev,
+        activeSource: { type: 'image', id: firstImg.id },
+        colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
+        isPlaying: true,
+      }));
+      showAlert({
+        label: firstImg.name.replace(/\.[^/.]+$/, ''),
+        sublabel: 'Rendered image in ASCII',
+        kind: 'scene',
+        accent: '#f472b6',
+      });
+    },
+    [activities, showAlert],
+  );
+
+  const handlePlayShelfWallpaper = useCallback(
+    (item: FileShelfItem) => {
+      if (!item.url) return;
+      if (item.mimeType.startsWith('video/')) {
+        const id = `shelf-vid-${item.id}`;
+        setVideos((prev) =>
+          prev.some((v) => v.id === id)
+            ? prev
+            : [
+                {
+                  id,
+                  name: item.name,
+                  url: item.url!,
+                  sizeBytes: item.sizeBytes,
+                  duration: 0,
+                  width: 0,
+                  height: 0,
+                  addedAt: Date.now(),
+                },
+                ...prev,
+              ],
+        );
+        setConfig((prev) => ({
+          ...prev,
+          activeSource: { type: 'video', id },
+          colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
+          isPlaying: true,
+        }));
+        showAlert({ label: item.name, kind: 'video', accent: '#38bdf8' });
+      } else if (item.mimeType.startsWith('image/')) {
+        const id = `shelf-img-${item.id}`;
+        setImages((prev) =>
+          prev.some((i) => i.id === id)
+            ? prev
+            : [
+                {
+                  id,
+                  name: item.name,
+                  url: item.url!,
+                  sizeBytes: item.sizeBytes,
+                  addedAt: Date.now(),
+                },
+                ...prev,
+              ],
+        );
+        setConfig((prev) => ({
+          ...prev,
+          activeSource: { type: 'image', id },
+          colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
+          isPlaying: true,
+        }));
+        showAlert({ label: item.name, kind: 'scene', accent: '#f472b6' });
+      }
     },
     [showAlert],
   );
@@ -318,9 +469,7 @@ export default function App() {
   const handleDeleteVideo = useCallback(
     (id: string) => {
       const target = videos.find((v) => v.id === id);
-      if (target) {
-        URL.revokeObjectURL(target.url);
-      }
+      if (target && !id.startsWith('shelf-')) URL.revokeObjectURL(target.url);
       setVideos((prev) => prev.filter((v) => v.id !== id));
 
       if (config.activeSource.type === 'video' && config.activeSource.id === id) {
@@ -332,6 +481,23 @@ export default function App() {
       }
     },
     [videos, config.activeSource],
+  );
+
+  const handleDeleteImage = useCallback(
+    (id: string) => {
+      const target = images.find((img) => img.id === id);
+      if (target && !id.startsWith('shelf-')) URL.revokeObjectURL(target.url);
+      setImages((prev) => prev.filter((img) => img.id !== id));
+
+      if (config.activeSource.type === 'image' && config.activeSource.id === id) {
+        setConfig((prev) => ({
+          ...prev,
+          activeSource: { type: 'scene', id: 'sakura-dusk' },
+          colorFilter: prev.colorFilter === 'original' ? 'scene' : prev.colorFilter,
+        }));
+      }
+    },
+    [images, config.activeSource],
   );
 
   const handleSeekVideo = useCallback((seconds: number) => {
@@ -355,32 +521,58 @@ export default function App() {
     const link = document.createElement('a');
     link.href = dataUrl;
     const slug =
-      config.activeSource.type === 'scene' ? config.activeSource.id : 'custom-video';
+      config.activeSource.type === 'scene' ? config.activeSource.id : 'custom-ascii';
     link.download = `kaze-ascii-${slug}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showAlert({
-      title: 'Snapshot Saved',
-      subtitle: 'PNG downloaded',
-      accent: '#34d399',
-    });
+    showAlert({ label: 'Snapshot Saved', kind: 'system', accent: '#34d399' });
   }, [config.activeSource, showAlert]);
 
-  // Global keyboard shortcuts
+  const handleCopyText = useCallback(
+    (text: string, label = 'Copied to clipboard') => {
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+      showAlert({ label, kind: 'system', accent: '#34d399' });
+    },
+    [showAlert],
+  );
+
+  const collapseAll = useCallback(() => {
+    setIsExpanded(false);
+    setIsSpotlightOpen(false);
+  }, []);
+
+  const openSpotlight = useCallback(() => {
+    setIsExpanded(false);
+    setIsSpotlightOpen(true);
+  }, []);
+
+  // Global keyboard shortcuts (Space, ←/→, Tab, H, F, Ctrl+Space, /, Esc)
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') {
-          setIsExpanded(false);
-        }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
+        e.preventDefault();
+        setIsExpanded(false);
+        setIsSpotlightOpen((prev) => !prev);
         return;
       }
 
-      if (e.code === 'Space') {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.key === 'Escape') collapseAll();
+        return;
+      }
+
+      if (e.key === '/') {
         e.preventDefault();
-        setConfig((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+        openSpotlight();
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        setConfig((prev) => {
+          const nextPlaying = !prev.isPlaying;
+          showAlert({ label: nextPlaying ? 'Playing' : 'Paused', kind: 'system' });
+          return { ...prev, isPlaying: nextPlaying };
+        });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleCycleSource(1);
@@ -388,9 +580,10 @@ export default function App() {
         e.preventDefault();
         handleCycleSource(-1);
       } else if (e.key === 'Escape') {
-        setIsExpanded(false);
+        collapseAll();
       } else if (e.key === 'Tab') {
         e.preventDefault();
+        setIsSpotlightOpen(false);
         setIsExpanded((prev) => !prev);
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
@@ -400,43 +593,38 @@ export default function App() {
         setConfig((prev) => {
           const nextZen = !prev.zenMode;
           showAlert({
-            title: nextZen ? 'Auto-Hide On' : 'Auto-Hide Off',
-            subtitle: nextZen ? 'Hover top edge to wake' : 'Island always visible',
+            label: nextZen ? 'Auto-Hide On' : 'Auto-Hide Off',
+            kind: 'system',
           });
           return { ...prev, zenMode: nextZen };
         });
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCycleSource, handleToggleFullscreen, showAlert]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [collapseAll, openSpotlight, handleCycleSource, handleToggleFullscreen, showAlert]);
 
-  // Full-viewport drag & drop into the Dynamic Island
+  // Global drag-and-drop detection (opens split MagneticDropTray inside Dynamic Island)
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault();
       dragCounterRef.current++;
-      if (e.dataTransfer?.types.includes('Files')) {
-        setIsDraggingFile(true);
-      }
+      if (e.dataTransfer?.types.includes('Files')) setIsDraggingFile(true);
     };
-    const onDragOver = (e: DragEvent) => {
-      e.preventDefault();
-    };
+    const onDragOver = (e: DragEvent) => e.preventDefault();
     const onDragLeave = (e: DragEvent) => {
       e.preventDefault();
       dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-      if (dragCounterRef.current === 0) {
-        setIsDraggingFile(false);
-      }
+      if (dragCounterRef.current === 0) setIsDraggingFile(false);
     };
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
       dragCounterRef.current = 0;
       setIsDraggingFile(false);
-      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        handleUploadFiles(e.dataTransfer.files);
+      // Fallback drop anywhere outside the two specific magnetic drop zones
+      if (e.dataTransfer?.files?.length) {
+        handleUploadWallpaperFiles(e.dataTransfer.files);
       }
     };
 
@@ -450,7 +638,7 @@ export default function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [handleUploadFiles]);
+  }, [handleUploadWallpaperFiles]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#050507] select-none">
@@ -486,45 +674,81 @@ export default function App() {
         ref={canvasHandleRef}
         config={config}
         videoElement={videoNode}
+        imageElement={imageNode}
         onStats={setStats}
       />
 
-      {/* Subtle Drag-Over Frame */}
+      {/* Subtle Drag-Over Frame (pointer-events-none so drops hit island or window) */}
       {isDraggingFile && (
         <div
-          className="pointer-events-none fixed inset-4 z-30 rounded-3xl border border-dashed border-sky-400/45 bg-black/25 backdrop-blur-[2px] transition-opacity"
+          className="pointer-events-none fixed inset-4 z-30 rounded-3xl border border-dashed border-sky-400/40 bg-black/20 transition-opacity"
           aria-hidden="true"
         />
       )}
 
-      {/* Apple-Authentic Pure-Black Dynamic Island */}
+      {/* macOS 27 / MacBook Pro Dynamic Island */}
       <DynamicIsland
         config={config}
         stats={stats}
         videos={videos}
+        images={images}
         activeVideo={activeVideo}
+        activeImage={activeImage}
+        externalMediaTitle={externalMediaTitle}
         videoProgress={videoProgress}
         isExpanded={isExpanded}
+        isSpotlightOpen={isSpotlightOpen}
         isFullscreen={isFullscreen}
         isDraggingFile={isDraggingFile}
         liveAlert={liveAlert}
-        onToggleExpand={() => setIsExpanded((prev) => !prev)}
-        onCollapse={() => setIsExpanded(false)}
+        timer={activities.timer}
+        voiceRecording={activities.voiceRecording}
+        voiceDurationSec={activities.voiceDurationSec}
+        voiceLevels={activities.voiceLevels}
+        battery={activities.battery}
+        shelfItems={activities.shelfItems}
+        onToggleExpand={() => {
+          setIsSpotlightOpen(false);
+          setIsExpanded((prev) => !prev);
+        }}
+        onCollapseAll={collapseAll}
+        onOpenSpotlight={openSpotlight}
+        onDismissAlert={dismissAlert}
         onUpdateConfig={updateConfig}
         onSelectScene={handleSelectScene}
         onSelectVideo={handleSelectVideo}
+        onSelectImage={handleSelectImage}
+        onDeleteVideo={handleDeleteVideo}
+        onDeleteImage={handleDeleteImage}
         onPrevSource={() => handleCycleSource(-1)}
         onNextSource={() => handleCycleSource(1)}
-        onUploadFiles={handleUploadFiles}
-        onDeleteVideo={handleDeleteVideo}
+        onUploadWallpaperFiles={(files) => {
+          dragCounterRef.current = 0;
+          setIsDraggingFile(false);
+          handleUploadWallpaperFiles(files);
+        }}
         onSeekVideo={handleSeekVideo}
         onToggleFullscreen={handleToggleFullscreen}
         onCaptureSnapshot={handleCaptureSnapshot}
         onShowAlert={showAlert}
+        onStartTimerPreset={activities.startTimerPreset}
+        onToggleTimerRunning={activities.toggleTimerRunning}
+        onResetTimer={activities.resetTimer}
+        onSwitchTimerMode={activities.switchTimerMode}
+        onToggleVoiceMemo={activities.startVoiceMemo}
+        onPinFiles={(files) => {
+          dragCounterRef.current = 0;
+          setIsDraggingFile(false);
+          activities.pinFilesToShelf(files);
+        }}
+        onPinSnippet={activities.pinSnippetToShelf}
+        onRemoveShelfItem={activities.removeShelfItem}
+        onCopyText={handleCopyText}
+        onPlayShelfWallpaper={handlePlayShelfWallpaper}
       />
 
-      {/* Optional Minimalist Desktop Clock */}
-      <DesktopClock visible={config.showClock} />
+      {/* Desktop Clock synced with Live Island Timer / Stopwatch */}
+      <DesktopClock visible={config.showClock} timer={activities.timer} />
     </main>
   );
 }

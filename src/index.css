@@ -2,8 +2,9 @@
 
 @layer base {
   :root {
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Plus Jakarta Sans', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --island-ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   html,
@@ -25,7 +26,90 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom slim range slider matching Apple dark hardware styling */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dual Hardware Skins: OLED Pitch Black + macOS 27 Liquid Glass */
+.island-surface-oled {
+  background: #050507;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 18px 48px rgba(0, 0, 0, 0.84),
+    0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.island-surface-oled-docked {
+  background: #050507;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.84);
+}
+
+.island-surface-glass {
+  background: rgba(18, 18, 24, 0.58);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 16px 46px rgba(0, 0, 0, 0.58),
+    0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+.island-surface-glass-docked {
+  background: rgba(18, 18, 24, 0.62);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.56);
+}
+
+/* Strictly GPU-composited spring motion */
+.island-motion {
+  transform-origin: top center;
+  transition-property: transform, opacity, border-radius;
+  transition-duration: 340ms;
+  transition-timing-function: var(--island-ease);
+  will-change: transform, opacity;
+}
+
+@keyframes island-bloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.94, 0.91) translateY(-3px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1, 1) translateY(0);
+  }
+}
+
+.island-enter {
+  transform-origin: top center;
+  animation: island-bloom 280ms var(--island-ease) both;
+}
+
+@keyframes capsule-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateX(-10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateX(0);
+  }
+}
+
+.island-capsule-enter {
+  animation: capsule-pop 300ms var(--island-ease) both;
+}
+
+/* Slim hardware slider */
 input[type='range'].island-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -36,19 +120,19 @@ input[type='range'].island-slider {
 input[type='range'].island-slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 input[type='range'].island-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 9999px;
   background: #ffffff;
-  margin-top: -5px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  margin-top: -4.5px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: transform 150ms var(--island-ease);
 }
 
 input[type='range'].island-slider::-webkit-slider-thumb:hover {
@@ -58,62 +142,45 @@ input[type='range'].island-slider::-webkit-slider-thumb:hover {
 input[type='range'].island-slider::-moz-range-track {
   height: 4px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 input[type='range'].island-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 9999px;
   border: none;
   background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-/* Subtle custom scrollbar for island lists */
-.island-scroll::-webkit-scrollbar {
-  width: 4px;
-}
-.island-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.island-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-  border-radius: 9999px;
-}
-.island-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-@keyframes island-bar-1 {
-  0%, 100% { transform: scaleY(0.32); }
+/* GPU-composited waveform bars */
+@keyframes wave-a {
+  0%, 100% { transform: scaleY(0.3); }
   50% { transform: scaleY(1); }
 }
-@keyframes island-bar-2 {
-  0%, 100% { transform: scaleY(0.85); }
+@keyframes wave-b {
+  0%, 100% { transform: scaleY(0.88); }
   45% { transform: scaleY(0.28); }
-  75% { transform: scaleY(0.95); }
+  80% { transform: scaleY(0.95); }
 }
-@keyframes island-bar-3 {
-  0%, 100% { transform: scaleY(0.42); }
-  35% { transform: scaleY(1); }
-  70% { transform: scaleY(0.3); }
-}
-@keyframes island-bar-4 {
-  0%, 100% { transform: scaleY(0.75); }
-  50% { transform: scaleY(0.25); }
+@keyframes wave-c {
+  0%, 100% { transform: scaleY(0.4); }
+  40% { transform: scaleY(1); }
+  75% { transform: scaleY(0.28); }
 }
 
-.island-wave-1 { animation: island-bar-1 1.05s ease-in-out infinite; }
-.island-wave-2 { animation: island-bar-2 0.88s ease-in-out infinite; }
-.island-wave-3 { animation: island-bar-3 1.18s ease-in-out infinite; }
-.island-wave-4 { animation: island-bar-4 0.94s ease-in-out infinite; }
+.island-wave-a { animation: wave-a 1.05s ease-in-out infinite; }
+.island-wave-b { animation: wave-b 0.86s ease-in-out infinite; }
+.island-wave-c { animation: wave-c 1.15s ease-in-out infinite; }
 
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .island-wave-a,
+  .island-wave-b,
+  .island-wave-c {
+    animation: none;
+  }
+}

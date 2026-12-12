@@ -12,7 +12,13 @@ export type CharsetId = 'classic' | 'minimal' | 'blocks' | 'katakana';
 
 export type PerformancePreset = 'eco' | 'balanced' | 'ultra';
 
-export type ColorFilterId = 'scene' | 'original' | 'monochrome' | 'amber' | 'sakura' | 'slate';
+export type ColorFilterId =
+  | 'scene'
+  | 'original'
+  | 'monochrome'
+  | 'sakura'
+  | 'matrix'
+  | 'amber';
 
 export interface SceneMeta {
   id: BuiltInSceneId;
@@ -36,10 +42,36 @@ export interface UploadedVideoItem {
   addedAt: number;
 }
 
+export interface UploadedImageItem {
+  id: string;
+  name: string;
+  url: string;
+  sizeBytes: number;
+  addedAt: number;
+}
+
+export interface FileShelfItem {
+  id: string;
+  name: string;
+  kind: 'file' | 'text';
+  mimeType: string;
+  sizeBytes: number;
+  url?: string;
+  textContent?: string;
+  nativePath?: string;
+  addedAt: number;
+}
+
+export type IslandSkin = 'glass' | 'oled';
 export type NotchStyle = 'floating' | 'docked';
 
+export type ActiveSource =
+  | { type: 'scene'; id: BuiltInSceneId }
+  | { type: 'video'; id: string }
+  | { type: 'image'; id: string };
+
 export interface WallpaperConfig {
-  activeSource: { type: 'scene'; id: BuiltInSceneId } | { type: 'video'; id: string };
+  activeSource: ActiveSource;
   charset: CharsetId;
   performance: PerformancePreset;
   colorFilter: ColorFilterId;
@@ -50,8 +82,10 @@ export interface WallpaperConfig {
   parallax: boolean;
   isPlaying: boolean;
   zenMode: boolean;
-  showClock: boolean;
+  idleAutoDim: boolean;
+  islandSkin: IslandSkin;
   notchStyle: NotchStyle;
+  showClock: boolean;
   videoMuted: boolean;
   videoLoop: boolean;
   videoPlaybackRate: number;
@@ -64,4 +98,54 @@ export interface EngineStats {
   rows: number;
   skippedPercent: number;
   pausedByHidden: boolean;
+}
+
+export interface TimerState {
+  mode: 'timer' | 'stopwatch';
+  running: boolean;
+  remainingSec: number;
+  presetSec: number;
+  elapsedSec: number;
+}
+
+export interface BatteryStatus {
+  supported: boolean;
+  level: number; // 0..100
+  charging: boolean;
+}
+
+export type LiveActivityId = 'media' | 'timer' | 'voice' | 'shelf';
+
+export interface IslandAlert {
+  id: number;
+  label: string;
+  sublabel?: string;
+  kind: 'scene' | 'eco' | 'video' | 'charging' | 'low-battery' | 'timer' | 'voice' | 'system';
+  accent?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+/** Optional Electron desktop preload bridge when packaged as a Windows .exe */
+export interface ElectronPowerEvent {
+  charging: boolean;
+  level: number; // 0..100
+}
+
+export interface ElectronMediaMetadata {
+  title: string;
+  artist?: string;
+  playing?: boolean;
+}
+
+export interface KazeElectronAPI {
+  onPowerStatus?: (cb: (status: ElectronPowerEvent) => void) => () => void;
+  onMediaMetadata?: (cb: (meta: ElectronMediaMetadata) => void) => () => void;
+  getNativeFilePath?: (file: File) => string | undefined;
+}
+
+declare global {
+  interface Window {
+    electronAPI?: KazeElectronAPI;
+  }
 }

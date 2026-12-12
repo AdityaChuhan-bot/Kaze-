@@ -45,6 +45,7 @@ export class AsciiRenderer {
 
   private config: WallpaperConfig;
   private videoElement: HTMLVideoElement | null = null;
+  private imageElement: HTMLImageElement | null = null;
   private onStats: (stats: EngineStats) => void;
 
   private rafId: number | null = null;
@@ -120,6 +121,12 @@ export class AsciiRenderer {
     this.forceFullRedraw = true;
   }
 
+  public setImageElement(image: HTMLImageElement | null): void {
+    this.imageElement = image;
+    this.forceFullRedraw = true;
+    this.renderSingleFrame(0);
+  }
+
   public setPointer(nx: number, ny: number): void {
     this.targetPx = nx;
     this.targetPy = ny;
@@ -147,7 +154,6 @@ export class AsciiRenderer {
     }
 
     if (!nextConfig.isPlaying && prev.isPlaying) {
-      // Keep last rendered frame cleanly visible
       this.emitStats(0, 0, 100);
     }
   }
@@ -164,10 +170,11 @@ export class AsciiRenderer {
   }
 
   private getActivePalette(): { bg: string; colors: string[]; isRgb64: boolean } {
-    const isVideo = this.config.activeSource.type === 'video';
+    const isMedia =
+      this.config.activeSource.type === 'video' || this.config.activeSource.type === 'image';
     const filter: ColorFilterId = this.config.colorFilter;
 
-    if (isVideo && (filter === 'original' || filter === 'scene')) {
+    if (isMedia && (filter === 'original' || filter === 'scene')) {
       return { bg: '#050507', colors: RGB64_PALETTE, isRgb64: true };
     }
 
@@ -342,8 +349,8 @@ export class AsciiRenderer {
     const total = cols * rows;
     if (total === 0) return;
 
-    if (this.config.activeSource.type === 'video') {
-      this.sampleVideoToBuffers(isRgb64);
+    if (this.config.activeSource.type === 'video' || this.config.activeSource.type === 'image') {
+      this.sampleMediaToBuffers(isRgb64, this.config.activeSource.type);
     } else {
       renderBuiltInScene(this.config.activeSource.id, {
         cols,
@@ -439,30 +446,47 @@ export class AsciiRenderer {
     }
   }
 
-  private sampleVideoToBuffers(isRgb64: boolean): void {
-    const video = this.videoElement;
+  private sampleMediaToBuffers(isRgb64: boolean, kind: 'video' | 'image'): void {
     const cols = this.cols;
     const rows = this.rows;
     const total = cols * rows;
 
-    if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
-      this.nextGlyphs.fill(0);
-      this.nextColors.fill(0);
-      return;
+    let source: HTMLVideoElement | HTMLImageElement | null = null;
+    let vw = 0;
+    let vh = 0;
+
+    if (kind === 'video') {
+      const video = this.videoElement;
+      if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+        this.nextGlyphs.fill(0);
+        this.nextColors.fill(0);
+        return;
+      }
+      source = video;
+      vw = video.videoWidth;
+      vh = video.videoHeight;
+    } else {
+      const img = this.imageElement;
+      if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+        this.nextGlyphs.fill(0);
+        this.nextColors.fill(0);
+        return;
+      }
+      source = img;
+      vw = img.naturalWidth;
+      vh = img.naturalHeight;
     }
 
-    // Object-cover crop calculation so any video aspect ratio fills the desktop cleanly
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
+    // Object-cover crop calculation so any video or image aspect ratio fills the desktop cleanly
     const targetAspect = (cols * this.cellW) / Math.max(1, rows * this.cellH);
-    const videoAspect = vw / vh;
+    const mediaAspect = vw / vh;
 
     let sx = 0;
     let sy = 0;
     let sw = vw;
     let sh = vh;
 
-    if (videoAspect > targetAspect) {
+    if (mediaAspect > targetAspect) {
       sw = vh * targetAspect;
       sx = (vw - sw) * 0.5;
     } else {
@@ -470,7 +494,7 @@ export class AsciiRenderer {
       sy = (vh - sh) * 0.5;
     }
 
-    this.samplerCtx.drawImage(video, sx, sy, sw, sh, 0, 0, cols, rows);
+    this.samplerCtx.drawImage(source, sx, sy, sw, sh, 0, 0, cols, rows);
     const frameData = this.samplerCtx.getImageData(0, 0, cols, rows).data;
 
     const contrast = this.config.contrast;

@@ -10,11 +10,12 @@ export interface WallpaperCanvasHandle {
 interface WallpaperCanvasProps {
   config: WallpaperConfig;
   videoElement: HTMLVideoElement | null;
+  imageElement: HTMLImageElement | null;
   onStats: (stats: EngineStats) => void;
 }
 
 export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvasProps>(
-  function WallpaperCanvas({ config, videoElement, onStats }, ref) {
+  function WallpaperCanvas({ config, videoElement, imageElement, onStats }, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<AsciiRenderer | null>(null);
     const onStatsRef = useRef(onStats);
@@ -40,6 +41,7 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
       });
       rendererRef.current = renderer;
       renderer.setVideoElement(videoElement);
+      renderer.setImageElement(imageElement);
       renderer.start();
 
       let resizeTimer: number | null = null;
@@ -88,6 +90,11 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
         videoElement.removeEventListener('loadeddata', handleFrameUpdate);
       };
     }, [videoElement]);
+
+    // Sync hidden HTMLImageElement bridge
+    useEffect(() => {
+      rendererRef.current?.setImageElement(imageElement);
+    }, [imageElement]);
 
     return (
       <canvas
