@@ -2,14 +2,9 @@ import {
   Mic,
   Pause,
   Play,
-  Repeat,
   RotateCcw,
-  SkipBack,
-  SkipForward,
   Square,
   Timer,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   FileShelfItem,
@@ -92,21 +87,11 @@ interface ActivityTabPanelProps {
 }
 
 export function ActivityTabPanel({
-  config,
-  activeTitle,
-  activeAccent,
-  activeGradient,
-  activeVideo,
-  videoProgress,
   timer,
   voiceRecording,
   voiceDurationSec,
   voiceLevels,
   shelfItems,
-  onUpdateConfig,
-  onPrevSource,
-  onNextSource,
-  onSeekVideo,
   onStartTimerPreset,
   onToggleTimerRunning,
   onResetTimer,
@@ -123,101 +108,7 @@ export function ActivityTabPanel({
 
   return (
     <div className="pt-3 space-y-2.5 max-h-[340px] overflow-y-auto no-scrollbar">
-      {/* 1. NOW PLAYING & ASCII VISUALIZER */}
-      <div className="rounded-2xl bg-white/[0.05] p-2.5 border border-white/[0.07] space-y-2">
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              className="h-8 w-8 rounded-xl shrink-0 ring-1 ring-white/15"
-              style={{ background: activeGradient }}
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-medium text-white">{activeTitle}</div>
-              <div className="text-[10.5px] text-zinc-400">
-                {config.activeSource.type === 'video'
-                  ? 'Local Video ASCII'
-                  : config.activeSource.type === 'image'
-                    ? 'Static Image ASCII'
-                    : 'Live ASCII Landscape'}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <SpectrumBars playing={config.isPlaying} color={activeAccent} />
-            <button
-              type="button"
-              onClick={onPrevSource}
-              className="ml-1 flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 hover:bg-white/12 hover:text-white cursor-pointer"
-              aria-label="Previous wallpaper"
-            >
-              <SkipBack className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateConfig({ isPlaying: !config.isPlaying })}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-zinc-950 hover:bg-zinc-200 cursor-pointer"
-              aria-label={config.isPlaying ? 'Pause' : 'Play'}
-            >
-              {config.isPlaying ? (
-                <Pause className="h-3 w-3 fill-current" />
-              ) : (
-                <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onNextSource}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 hover:bg-white/12 hover:text-white cursor-pointer"
-              aria-label="Next wallpaper"
-            >
-              <SkipForward className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {activeVideo && config.activeSource.type === 'video' && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <span className="tabular-nums text-[10px] text-zinc-400 w-7">
-              {formatDuration(videoProgress.current)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0.1, videoProgress.duration || activeVideo.duration || 1)}
-              step={0.1}
-              value={Math.min(
-                videoProgress.current,
-                videoProgress.duration || activeVideo.duration || 1,
-              )}
-              onChange={(e) => onSeekVideo(Number(e.target.value))}
-              className="island-slider flex-1"
-              aria-label="Scrub video timeline"
-            />
-            <button
-              type="button"
-              onClick={() => onUpdateConfig({ videoMuted: !config.videoMuted })}
-              className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 hover:bg-white/12 cursor-pointer"
-              aria-label={config.videoMuted ? 'Unmute' : 'Mute'}
-            >
-              {config.videoMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateConfig({ videoLoop: !config.videoLoop })}
-              className={`flex h-6 w-6 items-center justify-center rounded-full cursor-pointer ${
-                config.videoLoop ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:bg-white/12'
-              }`}
-              aria-label="Toggle loop"
-            >
-              <Repeat className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* 2. CLOCK TIMER / POMODORO & STOPWATCH + QUICK VOICE MEMO (Compact 2-row utility) */}
+      {/* 1. CLOCK TIMER / POMODORO & STOPWATCH */}
       <div className="grid grid-cols-1 gap-2">
         <div className="rounded-2xl bg-white/[0.04] p-2.5 border border-white/[0.07] space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -278,7 +169,7 @@ export function ActivityTabPanel({
           )}
         </div>
 
-        {/* 3. QUICK VOICE MEMO RECORDER */}
+        {/* 2. QUICK VOICE MEMO RECORDER */}
         <div className="flex items-center justify-between gap-2.5 rounded-2xl bg-white/[0.04] px-2.5 py-2 border border-white/[0.07]">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
@@ -322,7 +213,7 @@ export function ActivityTabPanel({
         </div>
       </div>
 
-      {/* 4. PINNED FILE SHELF */}
+      {/* 3. PINNED FILE SHELF */}
       <FileShelfPanel
         items={shelfItems}
         onPinFiles={onPinFiles}

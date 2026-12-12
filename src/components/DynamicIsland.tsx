@@ -1,16 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BatteryCharging,
   BatteryLow,
   Check,
+  Clock,
   Film,
   Gauge,
+  Layers,
   Mic,
   Paperclip,
   Pause,
+  Pin,
   Play,
   Search,
   SkipBack,
+  SkipForward,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -32,8 +36,20 @@ import {
 import { SCENE_MAP } from '../engine/scenes';
 import { ControlTabId, ControlTabs } from './island/ControlTabs';
 import { MagneticDropTray } from './island/FileShelf';
-import { formatDuration, SpectrumBars, VoiceWaveBars } from './island/LiveActivities';
+import { formatDuration, VoiceWaveBars } from './island/LiveActivities';
 import { SpotlightDrawer } from './island/SpotlightDrawer';
+
+const TABS: readonly ControlTabId[] = ['activity', 'scenes', 'ascii', 'system'];
+const HOVER_DWELL_MS = 250;
+const HOVER_LEAVE_GRACE_MS = 300;
+
+function getCompactClock(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
 
 interface DynamicIslandProps {
   config: WallpaperConfig;
@@ -84,7 +100,7 @@ interface DynamicIslandProps {
   onPlayShelfWallpaper: (item: FileShelfItem) => void;
 }
 
-/** Concave macOS MacBook Pro display cutout ear fillet */
+/** Concave macOS MacBook Pro / Dex Notch display cutout ear fillet */
 function NotchEar({ side, fill }: { side: 'left' | 'right'; fill: string }) {
   return (
     <svg
@@ -152,19 +168,54 @@ export function DynamicIsland({
 }: DynamicIslandProps) {
   const [tab, setTab] = useState<ControlTabId>('activity');
   const [isPeeking, setIsPeeking] = useState(false);
+  const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
   const [isIdleDimmed, setIsIdleDimmed] = useState(false);
+  const [isIdleShrunk, setIsIdleShrunk] = useState(false);
   const [activeActivity, setActiveActivity] = useState<LiveActivityId>('media');
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [magneticOffset, setMagneticOffset] = useState({ x: 0, y: 0 });
+  const [clockText, setClockText] = useState<string>(() => getCompactClock());
 
   const islandRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hoverEnterTimerRef = useRef<number | null>(null);
+  const hoverLeaveTimerRef = useRef<number | null>(null);
+  const wheelCooldownRef = useRef<number>(0);
+
   const gestureRef = useRef<{
     active: boolean;
     startX: number;
     startY: number;
     pointerType: string;
     swiped: boolean;
-  }>({ active: false, startX: 0, startY: 0, pointerType: 'mouse', swiped: false });
+    context: 'collapsed' | 'expanded';
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    pointerType: 'mouse',
+    swiped: false,
+    context: 'collapsed',
+  });
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverEnterTimerRef.current !== null) {
+      window.clearTimeout(hoverEnterTimerRef.current);
+      hoverEnterTimerRef.current = null;
+    }
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHoverTimers(), [clearHoverTimers]);
+
+  // Live compact clock update for collapsed Dex Notch status bar
+  useEffect(() => {
+    const id = window.setInterval(() => setClockText(getCompactClock()), 15000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Concurrent Live Activities stack
   const activityStack = useMemo<LiveActivityId[]>(() => {
@@ -184,28 +235,47 @@ export function DynamicIsland({
   }, [activityStack, activeActivity]);
 
   useEffect(() => {
-    if (isExpanded || isSpotlightOpen) setIsPeeking(false);
-  }, [isExpanded, isSpotlightOpen]);
+    if (isExpanded || isSpotlightOpen) {
+      clearHoverTimers();
+      setIsPeeking(false);
+      setIsContextMenuOpen(false);
+      setMagneticOffset({ x: 0, y: 0 });
+    }
+  }, [isExpanded, isSpotlightOpen, clearHoverTimers]);
 
-  // 4-second inactivity auto-dim
+  // 4-second inactivity auto-shrink & optional auto-dim
   useEffect(() => {
-    if (
-      !config.idleAutoDim ||
+    const busy =
       isExpanded ||
       isSpotlightOpen ||
       isPeeking ||
+      isContextMenuOpen ||
       isDraggingFile ||
-      liveAlert
-    ) {
+      Boolean(liveAlert) ||
+      timer.running ||
+      voiceRecording;
+
+    if (busy) {
       setIsIdleDimmed(false);
+      setIsIdleShrunk(false);
       return;
     }
-    let id = window.setTimeout(() => setIsIdleDimmed(true), 4000);
+
+    let id = window.setTimeout(() => {
+      setIsIdleShrunk(true);
+      if (config.idleAutoDim) setIsIdleDimmed(true);
+    }, 4000);
+
     const wake = () => {
+      setIsIdleShrunk(false);
       setIsIdleDimmed(false);
       window.clearTimeout(id);
-      id = window.setTimeout(() => setIsIdleDimmed(true), 4000);
+      id = window.setTimeout(() => {
+        setIsIdleShrunk(true);
+        if (config.idleAutoDim) setIsIdleDimmed(true);
+      }, 4000);
     };
+
     window.addEventListener('pointermove', wake, { passive: true });
     window.addEventListener('pointerdown', wake, { passive: true });
     return () => {
@@ -213,20 +283,61 @@ export function DynamicIsland({
       window.removeEventListener('pointermove', wake);
       window.removeEventListener('pointerdown', wake);
     };
-  }, [config.idleAutoDim, isExpanded, isSpotlightOpen, isPeeking, isDraggingFile, liveAlert]);
+  }, [
+    config.idleAutoDim,
+    isExpanded,
+    isSpotlightOpen,
+    isPeeking,
+    isContextMenuOpen,
+    isDraggingFile,
+    liveAlert,
+    timer.running,
+    voiceRecording,
+  ]);
 
-  // Outside click / tap collapses open drawers & touch peek
+  // Subtle magnetic pull toward cursor when hovering near top-center notch
   useEffect(() => {
-    if (!isExpanded && !isSpotlightOpen && !isPeeking) return;
+    if (isExpanded || isSpotlightOpen || isDraggingFile) {
+      setMagneticOffset({ x: 0, y: 0 });
+      return;
+    }
+
+    const onProximityMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || gestureRef.current.active) return;
+      const centerX = window.innerWidth / 2;
+      const centerY = 22;
+      const dx = e.clientX - centerX;
+      const dy = e.clientY - centerY;
+
+      if (Math.abs(dx) < 130 && dy >= -10 && dy < 88) {
+        const strength = 1 - Math.hypot(dx / 130, dy / 88);
+        setMagneticOffset({
+          x: Math.max(-7, Math.min(7, dx * 0.06 * strength)),
+          y: Math.max(0, Math.min(4.5, dy * 0.06 * strength)),
+        });
+      } else {
+        setMagneticOffset((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+      }
+    };
+
+    window.addEventListener('pointermove', onProximityMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onProximityMove);
+  }, [isExpanded, isSpotlightOpen, isDraggingFile]);
+
+  // Outside click / tap collapses open drawers, quick menu & touch peek
+  useEffect(() => {
+    if (!isExpanded && !isSpotlightOpen && !isPeeking && !isContextMenuOpen) return;
     const onOutside = (e: PointerEvent) => {
       if (islandRef.current && !islandRef.current.contains(e.target as Node)) {
+        clearHoverTimers();
         setIsPeeking(false);
+        setIsContextMenuOpen(false);
         if (isExpanded || isSpotlightOpen) onCollapseAll();
       }
     };
     window.addEventListener('pointerdown', onOutside);
     return () => window.removeEventListener('pointerdown', onOutside);
-  }, [isExpanded, isSpotlightOpen, isPeeking, onCollapseAll]);
+  }, [isExpanded, isSpotlightOpen, isPeeking, isContextMenuOpen, onCollapseAll, clearHoverTimers]);
 
   const activeScene =
     config.activeSource.type === 'scene' ? SCENE_MAP[config.activeSource.id] : null;
@@ -238,7 +349,10 @@ export function DynamicIsland({
         ? activeVideo.name.replace(/\.[^/.]+$/, '')
         : activeImage
           ? activeImage.name.replace(/\.[^/.]+$/, '')
-          : 'Media';
+          : 'Wallpaper';
+
+  // Plain "Wallpaper" label in collapsed/hover pill so it never mimics a music track title
+  const pillLabel = externalMediaTitle || 'Wallpaper';
   const activeAccent = activeScene ? activeScene.accent : '#38bdf8';
   const activeGradient = activeScene
     ? activeScene.previewGradient
@@ -247,20 +361,23 @@ export function DynamicIsland({
   const fps = config.isPlaying ? stats.fps || (config.performance === 'eco' ? 30 : 60) : 0;
   const isDocked = config.notchStyle === 'docked';
 
-  const mode: 'drop' | 'spotlight' | 'expanded' | 'alert' | 'peek' | 'idle' = isDraggingFile
-    ? 'drop'
-    : isSpotlightOpen
-      ? 'spotlight'
-      : isExpanded
-        ? 'expanded'
-        : liveAlert
-          ? 'alert'
-          : isPeeking
-            ? 'peek'
-            : 'idle';
+  const mode: 'drop' | 'spotlight' | 'expanded' | 'context' | 'alert' | 'peek' | 'idle' =
+    isDraggingFile
+      ? 'drop'
+      : isSpotlightOpen
+        ? 'spotlight'
+        : isExpanded
+          ? 'expanded'
+          : isContextMenuOpen
+            ? 'context'
+            : liveAlert
+              ? 'alert'
+              : isPeeking
+                ? 'peek'
+                : 'idle';
 
   const isTucked = config.zenMode && mode === 'idle';
-  const opacity = isTucked ? 0.58 : mode === 'idle' && isIdleDimmed ? 0.35 : 1;
+  const opacity = isTucked ? 0.62 : mode === 'idle' && isIdleDimmed ? 0.42 : 1;
 
   const skinClass =
     config.islandSkin === 'oled'
@@ -283,15 +400,27 @@ export function DynamicIsland({
         ? '24px'
         : '9999px';
 
-  // Unified mouse + touch gesture handlers (Horizontal Swipe + Vertical Pull-Down)
+  const cycleTab = useCallback((dir: 1 | -1) => {
+    setTab((prev) => {
+      const idx = TABS.indexOf(prev);
+      return TABS[(idx + dir + TABS.length) % TABS.length];
+    });
+  }, []);
+
+  // Unified mouse + touch gesture handlers (Drag-Down Expand, Drag-Up Collapse, Horizontal Swipe Tabs/Scenes)
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (mode === 'expanded' || mode === 'spotlight' || mode === 'drop') return;
+    if (mode === 'spotlight' || mode === 'drop') return;
+    const target = e.target as HTMLElement | null;
+    // Allow interactive sliders/inputs inside expanded panel to work normally
+    if (mode === 'expanded' && target?.closest('input, textarea, select')) return;
+
     gestureRef.current = {
       active: true,
       startX: e.clientX,
       startY: e.clientY,
       pointerType: e.pointerType || 'mouse',
       swiped: false,
+      context: mode === 'expanded' ? 'expanded' : 'collapsed',
     };
   };
 
@@ -302,8 +431,11 @@ export function DynamicIsland({
     const dy = e.clientY - g.startY;
     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
       setDragOffset({
-        x: Math.max(-28, Math.min(28, dx * 0.45)),
-        y: Math.max(-6, Math.min(26, dy * 0.45)),
+        x: Math.max(-28, Math.min(28, dx * 0.42)),
+        y:
+          g.context === 'expanded'
+            ? Math.max(-26, Math.min(18, dy * 0.38))
+            : Math.max(-14, Math.min(28, dy * 0.45)),
       });
     }
   };
@@ -316,14 +448,48 @@ export function DynamicIsland({
     const dy = e.clientY - g.startY;
     setDragOffset({ x: 0, y: 0 });
 
-    // Vertical pull-down -> Spotlight Drawer
-    if (dy > 32 && Math.abs(dy) > Math.abs(dx)) {
-      g.swiped = true;
-      onOpenSpotlight();
+    if (g.context === 'expanded') {
+      // Drag-up on expanded panel -> collapse back to resting notch
+      if (dy < -28 && Math.abs(dy) > Math.abs(dx)) {
+        g.swiped = true;
+        onCollapseAll();
+        return;
+      }
+      // Pull-down further on expanded header -> Spotlight Search
+      if (dy > 44 && Math.abs(dy) > Math.abs(dx)) {
+        g.swiped = true;
+        onOpenSpotlight();
+        return;
+      }
+      // Horizontal swipe when expanded -> switch Activity / Scenes / ASCII / System tabs
+      if (Math.abs(dx) > 42 && Math.abs(dx) >= Math.abs(dy)) {
+        g.swiped = true;
+        cycleTab(dx < 0 ? 1 : -1);
+      }
       return;
     }
 
-    // Horizontal swipe -> Swipe-to-Hide alert OR cycle Live Activities
+    // Collapsed / Peek gestures:
+    // Drag-down -> Expand Control Center
+    if (dy > 26 && Math.abs(dy) > Math.abs(dx)) {
+      g.swiped = true;
+      clearHoverTimers();
+      setIsPeeking(false);
+      setIsContextMenuOpen(false);
+      onToggleExpand();
+      return;
+    }
+
+    // Drag-up on peek bar -> Collapse back to idle
+    if (dy < -20 && Math.abs(dy) > Math.abs(dx)) {
+      g.swiped = true;
+      clearHoverTimers();
+      setIsPeeking(false);
+      setIsContextMenuOpen(false);
+      return;
+    }
+
+    // Horizontal swipe -> Dismiss alert, cycle Live Activities, or switch wallpaper scene
     if (Math.abs(dx) > 36 && Math.abs(dx) >= Math.abs(dy)) {
       g.swiped = true;
       if (mode === 'alert') {
@@ -339,16 +505,114 @@ export function DynamicIsland({
     }
   };
 
+  // Scroll wheel support on the notch
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const now = Date.now();
+    if (now - wheelCooldownRef.current < 240) return;
+
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    if (absX < 8 && absY < 8) return;
+
+    if (mode === 'expanded') {
+      // Horizontal wheel anywhere or vertical wheel on top header switches tabs
+      const target = e.target as HTMLElement | null;
+      const inHeader = Boolean(target?.closest('[data-island-header="true"]'));
+      if (absX > absY || inHeader) {
+        e.preventDefault();
+        wheelCooldownRef.current = now;
+        const delta = absX >= absY ? e.deltaX : e.deltaY;
+        cycleTab(delta > 0 ? 1 : -1);
+      }
+      return;
+    }
+
+    if (mode === 'idle' || mode === 'peek') {
+      e.preventDefault();
+      wheelCooldownRef.current = now;
+      if (absX > absY) {
+        if (e.deltaX > 0) onNextSource();
+        else onPrevSource();
+      } else if (activityStack.length > 1) {
+        const idx = activityStack.indexOf(activeActivity);
+        const dir = e.deltaY > 0 ? 1 : -1;
+        setActiveActivity(activityStack[(idx + dir + activityStack.length) % activityStack.length]);
+      } else {
+        if (e.deltaY > 0) onNextSource();
+        else onPrevSource();
+      }
+    }
+  };
+
+  // Hover dwell delay (250ms in, 300ms out) so accidental mouse passes don't pop open
+  const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+    if (mode === 'idle' && hoverEnterTimerRef.current === null) {
+      hoverEnterTimerRef.current = window.setTimeout(() => {
+        hoverEnterTimerRef.current = null;
+        setIsPeeking(true);
+      }, HOVER_DWELL_MS);
+    }
+  };
+
+  const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
+    if (hoverEnterTimerRef.current !== null) {
+      window.clearTimeout(hoverEnterTimerRef.current);
+      hoverEnterTimerRef.current = null;
+    }
+    if (isPeeking && hoverLeaveTimerRef.current === null) {
+      hoverLeaveTimerRef.current = window.setTimeout(() => {
+        hoverLeaveTimerRef.current = null;
+        setIsPeeking(false);
+      }, HOVER_LEAVE_GRACE_MS);
+    }
+  };
+
   const handleIdleTap = () => {
     if (gestureRef.current.swiped) {
       gestureRef.current.swiped = false;
       return;
     }
-    if (gestureRef.current.pointerType === 'touch') {
+    clearHoverTimers();
+    setIsContextMenuOpen(false);
+    if (gestureRef.current.pointerType === 'touch' && mode === 'idle') {
       setIsPeeking(true);
     } else {
       onToggleExpand();
     }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    clearHoverTimers();
+    setIsPeeking(false);
+    if (isExpanded || isSpotlightOpen) {
+      onCollapseAll();
+    } else {
+      setIsContextMenuOpen((prev) => !prev);
+    }
+  };
+
+  // Direct file drop onto closed notch -> pin to FileShelf & open Activity tab
+  const handleNotchDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const handleNotchDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onPinFiles(e.dataTransfer.files);
+    setTab('activity');
+    if (!isExpanded) onToggleExpand();
   };
 
   const renderAlertIcon = () => {
@@ -371,7 +635,9 @@ export function DynamicIsland({
     return <Check className={cls} style={{ color: liveAlert.accent ?? '#f4f4f5' }} />;
   };
 
-  const translateY = isTucked ? -19 : dragOffset.y;
+  const totalX = dragOffset.x + (gestureRef.current.active ? 0 : magneticOffset.x);
+  const totalY =
+    (isTucked ? -16 : 0) + dragOffset.y + (gestureRef.current.active ? 0 : magneticOffset.y);
 
   return (
     <>
@@ -396,21 +662,21 @@ export function DynamicIsland({
         }`}
       >
         <div ref={islandRef} className="pointer-events-none flex items-start gap-2">
-          {/* PRIMARY HARDWARE DYNAMIC ISLAND */}
+          {/* PRIMARY HARDWARE DYNAMIC ISLAND / DEX NOTCH */}
           <div
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={finishGesture}
             onPointerCancel={finishGesture}
-            onPointerEnter={(e) => {
-              if (e.pointerType !== 'touch' && mode === 'idle') setIsPeeking(true);
-            }}
-            onPointerLeave={(e) => {
-              if (e.pointerType !== 'touch') setIsPeeking(false);
-            }}
+            onPointerEnter={handlePointerEnter}
+            onPointerLeave={handlePointerLeave}
+            onWheel={handleWheel}
+            onContextMenu={handleContextMenu}
+            onDragOver={handleNotchDragOver}
+            onDrop={handleNotchDrop}
             style={{
               opacity,
-              transform: `translate3d(${dragOffset.x}px, ${translateY}px, 0)`,
+              transform: `translate3d(${totalX}px, ${totalY}px, 0)`,
               borderRadius,
             }}
             className={`pointer-events-auto relative island-motion select-none text-zinc-100 touch-none ${skinClass}`}
@@ -442,6 +708,70 @@ export function DynamicIsland({
                 onToggleVoiceMemo={onToggleVoiceMemo}
                 onCopyResult={(val) => onCopyText(val, `Copied ${val}`)}
               />
+            )}
+
+            {/* RIGHT-CLICK QUICK ACTIONS BAR */}
+            {mode === 'context' && (
+              <div
+                key="context-menu"
+                className="island-enter flex h-[40px] items-center gap-1 px-2.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateConfig({ isPlaying: !config.isPlaying });
+                    setIsContextMenuOpen(false);
+                  }}
+                  className="flex h-7 items-center gap-1 rounded-full bg-white text-zinc-950 px-2.5 text-[11px] font-medium hover:bg-zinc-200 cursor-pointer"
+                >
+                  {config.isPlaying ? <Pause className="h-3 w-3 fill-current" /> : <Play className="h-3 w-3 fill-current" />}
+                  <span>{config.isPlaying ? 'Pause' : 'Play'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNextSource();
+                    setIsContextMenuOpen(false);
+                  }}
+                  className="flex h-7 items-center gap-1 rounded-full bg-white/[0.08] px-2.5 text-[11px] text-zinc-200 hover:bg-white/[0.16] cursor-pointer"
+                  title="Next Wallpaper"
+                >
+                  <SkipForward className="h-3 w-3" />
+                  <span>Next</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateConfig({ notchStyle: isDocked ? 'floating' : 'docked' });
+                    setIsContextMenuOpen(false);
+                  }}
+                  className="flex h-7 items-center gap-1 rounded-full bg-white/[0.08] px-2.5 text-[11px] text-zinc-200 hover:bg-white/[0.16] cursor-pointer"
+                  title="Toggle Docked Notch / Floating Pill"
+                >
+                  <Layers className="h-3 w-3" />
+                  <span>{isDocked ? 'Float' : 'Dock'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsContextMenuOpen(false);
+                    onToggleExpand();
+                  }}
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.08] text-zinc-200 hover:bg-white/[0.16] cursor-pointer"
+                  title="Pin Expanded Panel"
+                  aria-label="Pin Expanded Panel"
+                >
+                  <Pin className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsContextMenuOpen(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 hover:bg-white/[0.12] hover:text-white cursor-pointer"
+                  aria-label="Close quick menu"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
             )}
 
             {/* LIVE ACTIVITY MICRO-ALERT (Swipe horizontally to hide) */}
@@ -482,14 +812,18 @@ export function DynamicIsland({
               </div>
             )}
 
-            {/* STATE 1: AMBIENT IDLE PILL (~172px x 34px) + Multi-Stack Activity Switcher */}
+            {/* STATE 1: DEX NOTCH RESTING / AUTO-SHRUNK PILL + COMPACT LIVE INDICATORS */}
             {mode === 'idle' && (
               <button
                 key={`idle-${activeActivity}`}
                 type="button"
                 onClick={handleIdleTap}
                 aria-label="Open Dynamic Island"
-                className="island-enter flex h-[34px] min-w-[172px] max-w-[224px] items-center justify-between gap-2.5 px-3 cursor-pointer focus-visible:outline-none"
+                className={`island-enter flex items-center justify-between gap-2.5 cursor-pointer focus-visible:outline-none transition-all duration-300 ${
+                  isIdleShrunk
+                    ? 'h-[27px] min-w-[152px] max-w-[206px] px-2.5'
+                    : 'h-[34px] min-w-[186px] max-w-[244px] px-3'
+                }`}
               >
                 {activeActivity === 'timer' ? (
                   <>
@@ -515,20 +849,36 @@ export function DynamicIsland({
                   <>
                     <Paperclip className="h-3.5 w-3.5 text-violet-300 shrink-0" />
                     <span className="truncate text-[12px] font-medium text-zinc-100">
-                      Shelf · {shelfItems.length} pinned
+                      Shelf · {shelfItems.length}
                     </span>
-                    <span className="tabular-nums text-[10.5px] text-zinc-400 shrink-0">
-                      {fps}
+                    <span className="font-mono-tabular text-[10.5px] text-zinc-400 shrink-0">
+                      {clockText}
                     </span>
                   </>
                 ) : (
                   <>
-                    <SpectrumBars playing={config.isPlaying} color={activeAccent} />
-                    <span className="truncate text-[12px] font-medium tracking-[-0.01em] text-zinc-100">
-                      {activeTitle}
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: config.isPlaying ? activeAccent : '#71717a',
+                          boxShadow: config.isPlaying ? `0 0 8px ${activeAccent}` : 'none',
+                        }}
+                      />
+                      <span className="truncate text-[12px] font-medium tracking-[-0.01em] text-zinc-100">
+                        {pillLabel}
+                      </span>
                     </span>
-                    <span className="tabular-nums text-[11px] font-medium text-zinc-400 shrink-0">
-                      {config.isPlaying ? fps : 'II'}
+
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {!isIdleShrunk && (
+                        <span className="tabular-nums text-[10.5px] font-medium text-zinc-400">
+                          {config.isPlaying ? `${fps}` : 'II'}
+                        </span>
+                      )}
+                      <span className="font-mono-tabular text-[10.5px] text-zinc-400">
+                        {clockText}
+                      </span>
                     </span>
                   </>
                 )}
@@ -548,23 +898,27 @@ export function DynamicIsland({
               </button>
             )}
 
-            {/* STATE 2: QUICK-PEEK BAR (~330px x 42px) */}
+            {/* STATE 2: QUICK-PEEK BAR (Opens after 250ms hover dwell) */}
             {mode === 'peek' && (
               <div
                 key="peek"
-                className="island-enter flex h-[42px] w-[min(330px,calc(100vw-24px))] items-center justify-between gap-2 px-3"
+                className="island-enter flex h-[42px] w-[min(336px,calc(100vw-24px))] items-center justify-between gap-2 px-3"
               >
                 <button
                   type="button"
                   onClick={onToggleExpand}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer focus-visible:outline-none"
                 >
-                  <SpectrumBars playing={config.isPlaying} color={activeAccent} />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: activeAccent }} />
                   <span className="truncate text-[12.5px] font-medium text-white">
-                    {activeTitle}
+                    {pillLabel}
                   </span>
                   <span className="tabular-nums text-[11px] text-zinc-400 shrink-0">
                     {config.isPlaying ? `${fps} fps` : 'Paused'}
+                  </span>
+                  <span className="hidden sm:inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-zinc-500 shrink-0">
+                    <Clock className="h-2.5 w-2.5" />
+                    {clockText}
                   </span>
                 </button>
 
@@ -573,7 +927,7 @@ export function DynamicIsland({
                     type="button"
                     onClick={onPrevSource}
                     className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 hover:bg-white/12 hover:text-white active:scale-95 transition-transform cursor-pointer"
-                    title="Previous scene (←)"
+                    title="Previous scene"
                     aria-label="Previous scene"
                   >
                     <SkipBack className="h-3.5 w-3.5" />
@@ -604,7 +958,7 @@ export function DynamicIsland({
                     type="button"
                     onClick={onToggleExpand}
                     className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-300 hover:bg-white/12 hover:text-white active:scale-95 transition-transform cursor-pointer"
-                    title="Expand Control Center (Tab)"
+                    title="Pin Control Center (Tab)"
                     aria-label="Expand Control Center"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -613,15 +967,18 @@ export function DynamicIsland({
               </div>
             )}
 
-            {/* STATE 3: UNIFIED CONTROL CENTER (~380px wide, 4 segmented tabs) */}
+            {/* STATE 3: UNIFIED CONTROL CENTER (4 segmented tabs, swipeable & scrollable) */}
             {mode === 'expanded' && (
               <div
                 key="expanded"
                 className="island-enter w-[min(380px,calc(100vw-24px))] p-3.5"
               >
-                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08]">
+                <div
+                  data-island-header="true"
+                  className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08]"
+                >
                   <div className="flex items-center gap-0.5 rounded-full bg-white/[0.07] p-0.5">
-                    {(['activity', 'scenes', 'ascii', 'system'] as const).map((t) => (
+                    {TABS.map((t) => (
                       <button
                         key={t}
                         type="button"
@@ -649,7 +1006,7 @@ export function DynamicIsland({
                       type="button"
                       onClick={onCollapseAll}
                       className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.07] text-zinc-300 hover:bg-white/[0.15] hover:text-white cursor-pointer"
-                      title="Close (Esc)"
+                      title="Collapse (Esc or Drag Up)"
                       aria-label="Collapse Dynamic Island"
                     >
                       <X className="h-3.5 w-3.5" />
