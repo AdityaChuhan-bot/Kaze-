@@ -84,3 +84,36 @@ input[type='range'].island-slider::-moz-range-thumb {
 .island-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.25);
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes island-bar-1 {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+@keyframes island-bar-2 {
+  0%, 100% { transform: scaleY(0.85); }
+  45% { transform: scaleY(0.28); }
+  75% { transform: scaleY(0.95); }
+}
+@keyframes island-bar-3 {
+  0%, 100% { transform: scaleY(0.42); }
+  35% { transform: scaleY(1); }
+  70% { transform: scaleY(0.3); }
+}
+@keyframes island-bar-4 {
+  0%, 100% { transform: scaleY(0.75); }
+  50% { transform: scaleY(0.25); }
+}
+
+.island-wave-1 { animation: island-bar-1 1.05s ease-in-out infinite; }
+.island-wave-2 { animation: island-bar-2 0.88s ease-in-out infinite; }
+.island-wave-3 { animation: island-bar-3 1.18s ease-in-out infinite; }
+.island-wave-4 { animation: island-bar-4 0.94s ease-in-out infinite; }
+

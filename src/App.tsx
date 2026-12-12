@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DesktopClock } from './components/DesktopClock';
-import { DynamicIsland, IslandTab } from './components/DynamicIsland';
+import { DynamicIsland, IslandAlert } from './components/DynamicIsland';
 import { WallpaperCanvas, WallpaperCanvasHandle } from './components/WallpaperCanvas';
 import { BUILTIN_SCENES, SCENE_MAP } from './engine/scenes';
 import {
@@ -25,6 +25,7 @@ const DEFAULT_CONFIG: WallpaperConfig = {
   isPlaying: true,
   zenMode: false,
   showClock: false,
+  notchStyle: 'floating',
   videoMuted: true,
   videoLoop: true,
   videoPlaybackRate: 1,
@@ -44,28 +45,28 @@ function loadSavedConfig(): WallpaperConfig {
     if (!raw) return baseConfig;
     const parsed = JSON.parse(raw) as Partial<WallpaperConfig>;
 
-    // Object URLs don't survive page reloads; fall back safely to a built-in scene
     const safeSource =
       parsed.activeSource &&
       parsed.activeSource.type === 'scene' &&
       SCENE_MAP[parsed.activeSource.id]
         ? parsed.activeSource
-        : DEFAULT_CONFIG.activeSource;
+        : baseConfig.activeSource;
 
     const safeFilter =
       safeSource.type === 'scene' && parsed.colorFilter === 'original'
         ? 'scene'
-        : parsed.colorFilter ?? DEFAULT_CONFIG.colorFilter;
+        : parsed.colorFilter ?? baseConfig.colorFilter;
 
     return {
-      ...DEFAULT_CONFIG,
+      ...baseConfig,
       ...parsed,
       activeSource: safeSource,
       colorFilter: safeFilter,
+      notchStyle: parsed.notchStyle === 'docked' ? 'docked' : 'floating',
       isPlaying: true,
     };
   } catch {
-    return DEFAULT_CONFIG;
+    return baseConfig;
   }
 }
 
@@ -73,10 +74,9 @@ export default function App() {
   const [config, setConfig] = useState<WallpaperConfig>(loadSavedConfig);
   const [videos, setVideos] = useState<UploadedVideoItem[]>([]);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<IslandTab>('scenes');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [liveNotice, setLiveNotice] = useState<string | null>(null);
+  const [liveAlert, setLiveAlert] = useState<IslandAlert | null>(null);
   const [videoProgress, setVideoProgress] = useState({ current: 0, duration: 0 });
   const [stats, setStats] = useState<EngineStats>({
     fps: 60,
@@ -90,7 +90,7 @@ export default function App() {
   const canvasHandleRef = useRef<WallpaperCanvasHandle | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoNode, setVideoNode] = useState<HTMLVideoElement | null>(null);
-  const noticeTimerRef = useRef<number | null>(null);
+  const alertTimerRef = useRef<number | null>(null);
   const dragCounterRef = useRef(0);
 
   const activeVideo = useMemo(() => {
@@ -98,14 +98,14 @@ export default function App() {
     return videos.find((v) => v.id === config.activeSource.id) ?? null;
   }, [config.activeSource, videos]);
 
-  const showNotice = useCallback((message: string) => {
-    setLiveNotice(message);
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
+  const showAlert = useCallback((alert: IslandAlert) => {
+    setLiveAlert(alert);
+    if (alertTimerRef.current !== null) {
+      window.clearTimeout(alertTimerRef.current);
     }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setLiveNotice(null);
-    }, 1800);
+    alertTimerRef.current = window.setTimeout(() => {
+      setLiveAlert(null);
+    }, 1850);
   }, []);
 
   // Persist user preferences in localStorage
@@ -132,8 +132,8 @@ export default function App() {
       for (const clip of videosRef.current) {
         URL.revokeObjectURL(clip.url);
       }
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
+      if (alertTimerRef.current !== null) {
+        window.clearTimeout(alertTimerRef.current);
       }
     };
   }, []);
@@ -164,7 +164,6 @@ export default function App() {
 
     if (config.isPlaying) {
       video.play().catch(() => {
-        // Autoplay fallback: ensure muted and retry
         video.muted = true;
         video.play().catch(() => undefined);
       });
@@ -194,15 +193,20 @@ export default function App() {
 
   const handleSelectScene = useCallback(
     (id: BuiltInSceneId) => {
+      const meta = SCENE_MAP[id];
       setConfig((prev) => ({
         ...prev,
         activeSource: { type: 'scene', id },
         colorFilter: prev.colorFilter === 'original' ? 'scene' : prev.colorFilter,
         isPlaying: true,
       }));
-      showNotice(SCENE_MAP[id].name);
+      showAlert({
+        title: meta.name,
+        subtitle: meta.category === 'anime' ? 'Anime Landscape' : 'Minimalist Landscape',
+        accent: meta.accent,
+      });
     },
-    [showNotice],
+    [showAlert],
   );
 
   const handleSelectVideo = useCallback(
@@ -215,26 +219,22 @@ export default function App() {
         colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
         isPlaying: true,
       }));
-      showNotice(target.name.replace(/\.[^/.]+$/, ''));
+      showAlert({
+        title: target.name.replace(/\.[^/.]+$/, ''),
+        subtitle: 'Custom Video · ASCII Live',
+        accent: '#38bdf8',
+      });
     },
-    [videos, showNotice],
+    [videos, showAlert],
   );
 
   const handleCycleSource = useCallback(
     (direction: 1 | -1 = 1) => {
       const sources: Array<
-        { type: 'scene'; id: BuiltInSceneId; label: string } | { type: 'video'; id: string; label: string }
+        { type: 'scene'; id: BuiltInSceneId } | { type: 'video'; id: string }
       > = [
-        ...BUILTIN_SCENES.map((s) => ({
-          type: 'scene' as const,
-          id: s.id,
-          label: s.name,
-        })),
-        ...videos.map((v) => ({
-          type: 'video' as const,
-          id: v.id,
-          label: v.name.replace(/\.[^/.]+$/, ''),
-        })),
+        ...BUILTIN_SCENES.map((s) => ({ type: 'scene' as const, id: s.id })),
+        ...videos.map((v) => ({ type: 'video' as const, id: v.id })),
       ];
 
       const currentIdx = sources.findIndex(
@@ -257,7 +257,11 @@ export default function App() {
     (fileList: FileList | File[]) => {
       const files = Array.from(fileList).filter((f) => f.type.startsWith('video/'));
       if (files.length === 0) {
-        showNotice('Please drop an MP4, WebM, or MOV video');
+        showAlert({
+          title: 'Unsupported File',
+          subtitle: 'Drop an MP4, WebM, or MOV video',
+          accent: '#fb7185',
+        });
         return;
       }
 
@@ -274,7 +278,6 @@ export default function App() {
 
       setVideos((prev) => [...created, ...prev]);
 
-      // Probe video metadata (duration & resolution) asynchronously
       created.forEach((item) => {
         const probe = document.createElement('video');
         probe.preload = 'metadata';
@@ -303,10 +306,13 @@ export default function App() {
         colorFilter: prev.colorFilter === 'scene' ? 'original' : prev.colorFilter,
         isPlaying: true,
       }));
-      setActiveTab('video');
-      showNotice(`Loaded ${first.name.replace(/\.[^/.]+$/, '')}`);
+      showAlert({
+        title: first.name.replace(/\.[^/.]+$/, ''),
+        subtitle: 'Playing locally in ASCII',
+        accent: '#38bdf8',
+      });
     },
-    [showNotice],
+    [showAlert],
   );
 
   const handleDeleteVideo = useCallback(
@@ -349,15 +355,17 @@ export default function App() {
     const link = document.createElement('a');
     link.href = dataUrl;
     const slug =
-      config.activeSource.type === 'scene'
-        ? config.activeSource.id
-        : 'custom-video';
+      config.activeSource.type === 'scene' ? config.activeSource.id : 'custom-video';
     link.download = `kaze-ascii-${slug}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showNotice('Saved PNG snapshot');
-  }, [config.activeSource, showNotice]);
+    showAlert({
+      title: 'Snapshot Saved',
+      subtitle: 'PNG downloaded',
+      accent: '#34d399',
+    });
+  }, [config.activeSource, showAlert]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -391,7 +399,10 @@ export default function App() {
         e.preventDefault();
         setConfig((prev) => {
           const nextZen = !prev.zenMode;
-          showNotice(nextZen ? 'Auto-hide enabled' : 'Auto-hide disabled');
+          showAlert({
+            title: nextZen ? 'Auto-Hide On' : 'Auto-Hide Off',
+            subtitle: nextZen ? 'Hover top edge to wake' : 'Island always visible',
+          });
           return { ...prev, zenMode: nextZen };
         });
       }
@@ -399,9 +410,9 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCycleSource, handleToggleFullscreen, showNotice]);
+  }, [handleCycleSource, handleToggleFullscreen, showAlert]);
 
-  // Full-viewport drag & drop for instant video-to-ASCII conversion
+  // Full-viewport drag & drop into the Dynamic Island
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault();
@@ -443,7 +454,7 @@ export default function App() {
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#050507] select-none">
-      {/* Hidden hardware-decoded HTML5 video bridge for low-resource ASCII sampling */}
+      {/* Hidden hardware-decoded HTML5 video bridge */}
       <video
         ref={(el) => {
           videoRef.current = el;
@@ -481,12 +492,12 @@ export default function App() {
       {/* Subtle Drag-Over Frame */}
       {isDraggingFile && (
         <div
-          className="pointer-events-none fixed inset-4 z-30 rounded-3xl border border-dashed border-sky-400/50 bg-sky-950/15 backdrop-blur-[2px] transition-opacity"
+          className="pointer-events-none fixed inset-4 z-30 rounded-3xl border border-dashed border-sky-400/45 bg-black/25 backdrop-blur-[2px] transition-opacity"
           aria-hidden="true"
         />
       )}
 
-      {/* Apple-Inspired Dynamic Island Controller */}
+      {/* Apple-Authentic Pure-Black Dynamic Island */}
       <DynamicIsland
         config={config}
         stats={stats}
@@ -494,22 +505,22 @@ export default function App() {
         activeVideo={activeVideo}
         videoProgress={videoProgress}
         isExpanded={isExpanded}
-        activeTab={activeTab}
         isFullscreen={isFullscreen}
         isDraggingFile={isDraggingFile}
-        liveNotice={liveNotice}
+        liveAlert={liveAlert}
         onToggleExpand={() => setIsExpanded((prev) => !prev)}
         onCollapse={() => setIsExpanded(false)}
-        onSelectTab={setActiveTab}
         onUpdateConfig={updateConfig}
         onSelectScene={handleSelectScene}
         onSelectVideo={handleSelectVideo}
+        onPrevSource={() => handleCycleSource(-1)}
         onNextSource={() => handleCycleSource(1)}
         onUploadFiles={handleUploadFiles}
         onDeleteVideo={handleDeleteVideo}
         onSeekVideo={handleSeekVideo}
         onToggleFullscreen={handleToggleFullscreen}
         onCaptureSnapshot={handleCaptureSnapshot}
+        onShowAlert={showAlert}
       />
 
       {/* Optional Minimalist Desktop Clock */}

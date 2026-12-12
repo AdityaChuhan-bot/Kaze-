@@ -36,6 +36,8 @@ export interface UploadedVideoItem {
   addedAt: number;
 }
 
+export type NotchStyle = 'floating' | 'docked';
+
 export interface WallpaperConfig {
   activeSource: { type: 'scene'; id: BuiltInSceneId } | { type: 'video'; id: string };
   charset: CharsetId;
@@ -49,6 +51,7 @@ export interface WallpaperConfig {
   isPlaying: boolean;
   zenMode: boolean;
   showClock: boolean;
+  notchStyle: NotchStyle;
   videoMuted: boolean;
   videoLoop: boolean;
   videoPlaybackRate: number;
