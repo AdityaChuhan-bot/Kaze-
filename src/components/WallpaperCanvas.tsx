@@ -1,0 +1,100 @@
+import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
+import { AsciiRenderer } from '../engine/AsciiRenderer';
+import { EngineStats, WallpaperConfig } from '../types/wallpaper';
+
+export interface WallpaperCanvasHandle {
+  captureSnapshot: () => string | null;
+  requestFrame: () => void;
+}
+
+interface WallpaperCanvasProps {
+  config: WallpaperConfig;
+  videoElement: HTMLVideoElement | null;
+  onStats: (stats: EngineStats) => void;
+}
+
+export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvasProps>(
+  function WallpaperCanvas({ config, videoElement, onStats }, ref) {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const rendererRef = useRef<AsciiRenderer | null>(null);
+    const onStatsRef = useRef(onStats);
+    onStatsRef.current = onStats;
+
+    useImperativeHandle(ref, () => ({
+      captureSnapshot: () => {
+        if (!rendererRef.current) return null;
+        return rendererRef.current.captureSnapshotDataUrl();
+      },
+      requestFrame: () => {
+        rendererRef.current?.requestFrame();
+      },
+    }));
+
+    // Initialize renderer once on mount
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const renderer = new AsciiRenderer(canvas, config, (stats) => {
+        onStatsRef.current(stats);
+      });
+      rendererRef.current = renderer;
+      renderer.setVideoElement(videoElement);
+      renderer.start();
+
+      let resizeTimer: number | null = null;
+      const handleResize = () => {
+        if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          renderer.resize();
+        }, 80);
+      };
+
+      const handlePointerMove = (e: PointerEvent) => {
+        const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+        const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+        renderer.setPointer(nx, ny);
+      };
+
+      window.addEventListener('resize', handleResize);
+      window.addEventListener('pointermove', handlePointerMove, { passive: true });
+
+      return () => {
+        if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        window.removeEventListener('resize', handleResize);
+        window.removeEventListener('pointermove', handlePointerMove);
+        renderer.destroy();
+        rendererRef.current = null;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // Sync config updates without recreating canvas or atlas unnecessarily
+    useEffect(() => {
+      rendererRef.current?.updateConfig(config);
+    }, [config]);
+
+    // Sync hidden HTMLVideoElement bridge and listen for seek/data updates
+    useEffect(() => {
+      const renderer = rendererRef.current;
+      renderer?.setVideoElement(videoElement);
+      if (!videoElement) return;
+
+      const handleFrameUpdate = () => rendererRef.current?.requestFrame();
+      videoElement.addEventListener('seeked', handleFrameUpdate);
+      videoElement.addEventListener('loadeddata', handleFrameUpdate);
+      return () => {
+        videoElement.removeEventListener('seeked', handleFrameUpdate);
+        videoElement.removeEventListener('loadeddata', handleFrameUpdate);
+      };
+    }, [videoElement]);
+
+    return (
+      <canvas
+        ref={canvasRef}
+        className="fixed inset-0 h-full w-full block select-none"
+        aria-label="Live ASCII Wallpaper Canvas"
+      />
+    );
+  },
+);
