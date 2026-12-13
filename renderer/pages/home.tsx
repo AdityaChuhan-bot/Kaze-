@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Head from 'next/head'
 import { AnimatePresence, motion } from 'motion/react'
-import { FolderOpen, LayoutGrid, ListTodo, Settings as Cog } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FolderOpen, LayoutGrid, ListTodo, Settings as Cog } from 'lucide-react'
 import { NotchChassis, CHROME_X, CHROME_Y, PAD } from '../components/notch/NotchChassis'
 import { AmbientVideo } from '../components/notch/AmbientVideo'
 import { CollapsedStatus, type Moment } from '../components/notch/CollapsedStatus'
@@ -19,7 +19,7 @@ import type { FileItem } from '../hooks/useFiles'
 import { botAvatarPalette } from 'bot-avatars'
 import { CompanionTile, COMPANION_MODES, COMPANION_WIDTH, COMPANION_OPEN_WIDTH, COMPANION_REMINDER_WIDTH, COMPANION_TIME_WIDTH, type CompanionMode } from '../components/widgets/CompanionTile'
 import { MediaTile, TimeTile, TaskTile, MEDIA_WIDTH, TIME_WIDTH, TASK_WIDTH } from '../components/widgets/GlanceTiles'
-import { WallpaperTile } from '../components/widgets/WallpaperTile'
+import { WallpaperTile, WALLPAPER_MIN_WIDTH, WALLPAPER_WIDTH } from '../components/widgets/WallpaperTile'
 import { FocusTile, FOCUS_WIDTH } from '../components/widgets/FocusTile'
 import { StatusTile, STATUS_WIDTH, statusShown, type StatusPage } from '../components/widgets/StatusTile'
 import { AiOrbs, providerWidth, visibleLimits } from '../components/widgets/AiOrbs'
@@ -53,6 +53,12 @@ const SIZES: Record<string, { width: number; height: number }> = {
 
 /** How far a left- or right-aligned notch sits from the screen's edge; its curved ears need the room. */
 const EDGE_MARGIN = 20
+/** Space reserved on each side for curved ears and outer breathing room. */
+const EAR_INSET = 8
+/** Approximate width of a side-mounted rail/apps tray when docked left or right. */
+const SIDE_CHROME_WIDTH = 56
+/** Compact gap used when squeezing cards onto narrower displays. */
+const COMPACT_TILE_GAP = 8
 /** The notch's side padding around the card row. */
 const PADDING = PAD
 /** The bar, a clear step, the cards, and room below them. */
@@ -404,40 +410,151 @@ export default function HomePage() {
     wasFinished.current = timer.finished
   }, [timer.finished])
   const media = settings.showMusic && nowPlaying?.title ? nowPlaying : null
+  const showWallpaper = settings.showWallpaper !== false
+  const showStatus = settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage')
   // Focus takes the task into its own card, so the task card only stands
   // alone without it. The time card is the last resort: only when there is
   // nothing else at all, not even an AI reading.
   // The card is on by default, so on a first launch it must not push the AI
   // readings off a full glance: it yields when the cards would pass MAX_CARDS.
-  const otherCards = (showCompanion ? 1 : 0) + (media ? 1 : 0) + (settings.showFocus ? 1 : 0) + (settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage') ? 1 : 0)
+  const otherCards =
+    (showCompanion ? 1 : 0) +
+    (media ? 1 : 0) +
+    (settings.showFocus ? 1 : 0) +
+    (showStatus ? 1 : 0) +
+    (showWallpaper ? 1 : 0)
   const showTaskCard = settings.showTasks && !settings.showFocus && otherCards + shownLimits.length < MAX_CARDS
-  const showTime = !showCompanion && !media && !showTaskCard && !settings.showFocus && shownLimits.length === 0
-  const showStatus = settings.showStatus && (statusShown(privacy, battery) || statusPage === 'usage')
+  const showTime =
+    !showCompanion && !media && !showTaskCard && !settings.showFocus && !showStatus && !showWallpaper && shownLimits.length === 0
 
-  // Every card, in order, with its width — the notch is exactly as wide as
-  // they need. Past MAX_CARDS the AI cards, which come last, are the ones left off.
-  const fixed = [
-    // Wide while tasks mode shows its whole list, or focus its lengths (idle only).
-    showCompanion &&
-      (hubOpen && companionMode === 'focus' && !timer.isRunning && !(timer.remainingMs > 0 && !timer.finished)
-        ? COMPANION_OPEN_WIDTH
-        : hubOpen && companionMode === 'reminder'
-          ? COMPANION_REMINDER_WIDTH
+  // Track the actual display workArea width (the strip BrowserWindow spans it).
+  // Initialize consistently for SSR hydration, then sync in useEffect on mount.
+  const [viewportWidth, setViewportWidth] = useState<number>(1440)
+  useEffect(() => {
+    const syncViewport = () => setViewportWidth(window.innerWidth)
+    syncViewport()
+    window.addEventListener('resize', syncViewport)
+    const offDisplay = window.bridge?.on('display:changed', syncViewport)
+    return () => {
+      window.removeEventListener('resize', syncViewport)
+      offDisplay?.()
+    }
+  }, [])
+
+  const companionBaseWidth =
+    hubOpen && companionMode === 'focus' && !timer.isRunning && !(timer.remainingMs > 0 && !timer.finished)
+      ? COMPANION_OPEN_WIDTH
+      : hubOpen && companionMode === 'reminder'
+        ? COMPANION_REMINDER_WIDTH
         : hubOpen && companionMode === 'time'
           ? COMPANION_TIME_WIDTH
-          : COMPANION_WIDTH),
-    media && MEDIA_WIDTH,
-    showTime && TIME_WIDTH,
-    showTaskCard && TASK_WIDTH,
-    settings.showFocus && FOCUS_WIDTH,
-    // The bar's edge readings, while the notch is open: only when there are any.
-    showStatus && STATUS_WIDTH,
-  ].filter((w): w is number => typeof w === 'number')
-  const aiShown = shownLimits.slice(0, Math.max(0, MAX_CARDS - fixed.length))
-  const widths = [...fixed, ...aiShown.map(providerWidth)]
-  const glanceWidth = PADDING * 2 + widths.reduce((sum, w) => sum + w, 0) + (widths.length - 1) * TILE_GAP
+          : COMPANION_WIDTH
 
-  const size =
+  type GlanceSlot = { key: string; base: number; min: number }
+  const fixedSlots: GlanceSlot[] = []
+  if (showCompanion) {
+    fixedSlots.push({
+      key: 'companion',
+      base: companionBaseWidth,
+      min: companionBaseWidth > COMPANION_WIDTH ? Math.max(COMPANION_WIDTH, companionBaseWidth - 36) : 212,
+    })
+  }
+  if (media) fixedSlots.push({ key: 'media', base: MEDIA_WIDTH, min: 256 })
+  if (showTime) fixedSlots.push({ key: 'time', base: TIME_WIDTH, min: 148 })
+  if (showTaskCard) fixedSlots.push({ key: 'task', base: TASK_WIDTH, min: 176 })
+  if (settings.showFocus) fixedSlots.push({ key: 'focus', base: FOCUS_WIDTH, min: 212 })
+  if (showStatus) fixedSlots.push({ key: 'status', base: STATUS_WIDTH, min: 168 })
+  if (showWallpaper) fixedSlots.push({ key: 'wallpaper', base: WALLPAPER_WIDTH, min: WALLPAPER_MIN_WIDTH })
+
+  const aiShown = shownLimits.slice(0, Math.max(0, MAX_CARDS - fixedSlots.length))
+  const allSlots: GlanceSlot[] = [
+    ...fixedSlots,
+    ...aiShown.map((limit, index) => {
+      const w = providerWidth(limit)
+      return { key: `ai-${index}`, base: w, min: w }
+    }),
+  ]
+
+  // Reserve screen-edge safety margin, curved ears, and any side-mounted rail/tray.
+  const appsVisibleOnView =
+    (settings.deskApps ?? 'most') !== 'off' && (settings.appsOn ?? ['files']).includes(view)
+  const leftChrome =
+    (dockSideNow === 'left' ? SIDE_CHROME_WIDTH : 0) + (appsVisibleOnView && appsSide === 'left' ? SIDE_CHROME_WIDTH : 0)
+  const rightChrome =
+    (dockSideNow === 'right' ? SIDE_CHROME_WIDTH : 0) + (appsVisibleOnView && appsSide === 'right' ? SIDE_CHROME_WIDTH : 0)
+  // When centered, the shell grows symmetrically from the display midpoint, so the
+  // tighter side bounds both halves.
+  const horizontalMargin =
+    align === 'center'
+      ? Math.max(leftChrome, rightChrome) * 2 + (EDGE_MARGIN + EAR_INSET) * 2
+      : leftChrome + rightChrome + (EDGE_MARGIN + EAR_INSET) * 2
+  const maxShellWidth = Math.max(320, viewportWidth - horizontalMargin)
+
+  const naturalGap = TILE_GAP
+  const naturalContentWidth =
+    allSlots.reduce((sum, slot) => sum + slot.base, 0) + Math.max(0, allSlots.length - 1) * naturalGap
+  const naturalGlanceWidth = Math.max(320, PADDING * 2 + naturalContentWidth)
+
+  const compactGap = COMPACT_TILE_GAP
+  const minContentWidth =
+    allSlots.reduce((sum, slot) => sum + slot.min, 0) + Math.max(0, allSlots.length - 1) * compactGap
+  const minGlanceWidth = Math.max(320, PADDING * 2 + minContentWidth)
+
+  let glanceGap = naturalGap
+  let glanceOverflows = false
+  let glanceWidth = naturalGlanceWidth
+  const slotWidths: Record<string, number> = {}
+
+  if (naturalGlanceWidth <= maxShellWidth) {
+    for (const slot of allSlots) slotWidths[slot.key] = slot.base
+  } else if (minGlanceWidth <= maxShellWidth) {
+    // Smoothly fit all cards inside the available display width without hiding any card.
+    const availableForContent = maxShellWidth - PADDING * 2
+    glanceGap = compactGap
+    const totalBase = allSlots.reduce((sum, slot) => sum + slot.base, 0)
+    const totalMin = allSlots.reduce((sum, slot) => sum + slot.min, 0)
+    const totalGap = Math.max(0, allSlots.length - 1) * glanceGap
+    const targetSum = Math.max(totalMin, availableForContent - totalGap)
+    const flexSpan = Math.max(1, totalBase - totalMin)
+    const ratio = Math.min(1, Math.max(0, (targetSum - totalMin) / flexSpan))
+    let used = 0
+    for (const slot of allSlots) {
+      const w = Math.floor(slot.min + (slot.base - slot.min) * ratio)
+      slotWidths[slot.key] = w
+      used += w
+    }
+    glanceWidth = Math.min(maxShellWidth, PADDING * 2 + used + totalGap)
+  } else {
+    // Display is narrower than the minimum readable sum: keep compact readable cards
+    // and enable clean horizontal scroll inside the clamped shell.
+    glanceGap = compactGap
+    glanceOverflows = true
+    for (const slot of allSlots) slotWidths[slot.key] = slot.min
+    glanceWidth = maxShellWidth
+  }
+
+  const glanceScrollRef = useRef<HTMLDivElement>(null)
+  const [scrollEdge, setScrollEdge] = useState({ left: false, right: false })
+  const updateScrollEdge = () => {
+    const el = glanceScrollRef.current
+    if (!el || !glanceOverflows) {
+      setScrollEdge((prev) => (prev.left || prev.right ? { left: false, right: false } : prev))
+      return
+    }
+    const left = el.scrollLeft > 4
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+    setScrollEdge((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }
+  useEffect(() => {
+    if (view !== 'glance') return
+    updateScrollEdge()
+  }, [view, glanceOverflows, glanceWidth, allSlots.length])
+
+  const scrollGlanceBy = (delta: number) => {
+    glanceScrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' })
+  }
+
+  const rawSize =
     view === 'glance'
       ? { width: Math.max(320, glanceWidth), height: GLANCE_HEIGHT }
       : view === 'files'
@@ -451,6 +568,11 @@ export default function HomePage() {
           : view === 'reminder'
             ? { width: REMINDER_WIDTH, height: CHROME_Y + REMINDER_HEIGHT }
           : SIZES[view]
+
+  const size = {
+    width: Math.min(rawSize.width, maxShellWidth),
+    height: rawSize.height,
+  }
 
   return (
     <React.Fragment>
@@ -513,37 +635,92 @@ export default function HomePage() {
                   className="h-full"
                 >
                   {view === 'glance' ? (
-                    <AloneContext.Provider value={widths.length === 1}>
-                    <div className={`relative flex h-full items-start ${widths.length === 1 ? 'justify-center' : ''}`} style={{ gap: TILE_GAP }}>
-
-
-                      {showCompanion && (
-                        <CompanionTile
-                          avatar={settings.avatar}
-                          photo={photo}
-                          tasks={tasks}
-                          reminders={reminders}
-                          timer={timer}
-                          screenMs={screenTime.ms}
-                          track={nowPlaying?.title ?? null}
-                          playing={isPlayingAudio}
-                          mode={companionMode}
-                          sleeps={settings.companionSleeps ?? 'time'}
-                          minutes={settings.focusMinutes ?? 25}
-                          onMinutes={(m) => setSettings((s) => ({ ...s, focusMinutes: m }))}
-                          open={hubOpen}
-                          onToggle={() => setHubOpen((o) => !o)}
-                        />
+                    <AloneContext.Provider value={allSlots.length === 1}>
+                    <div className="relative h-full w-full">
+                      <div
+                        ref={glanceScrollRef}
+                        onScroll={updateScrollEdge}
+                        onWheel={(event) => {
+                          if (!glanceOverflows || !glanceScrollRef.current) return
+                          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                            glanceScrollRef.current.scrollLeft += event.deltaY
+                            updateScrollEdge()
+                          }
+                        }}
+                        className={`relative flex h-full items-start ${allSlots.length === 1 ? 'justify-center' : ''} ${
+                          glanceOverflows ? 'overflow-x-auto overflow-y-hidden scroll-smooth [scrollbar-width:none]' : ''
+                        }`}
+                        style={{ gap: glanceGap }}
+                      >
+                        {showCompanion && (
+                          <CompanionTile
+                            avatar={settings.avatar}
+                            photo={photo}
+                            tasks={tasks}
+                            reminders={reminders}
+                            timer={timer}
+                            screenMs={screenTime.ms}
+                            track={nowPlaying?.title ?? null}
+                            playing={isPlayingAudio}
+                            mode={companionMode}
+                            sleeps={settings.companionSleeps ?? 'time'}
+                            minutes={settings.focusMinutes ?? 25}
+                            onMinutes={(m) => setSettings((s) => ({ ...s, focusMinutes: m }))}
+                            open={hubOpen}
+                            onToggle={() => setHubOpen((o) => !o)}
+                            width={slotWidths.companion}
+                          />
+                        )}
+                        {media && <MediaTile media={media} tint={albumTint} width={slotWidths.media} />}
+                        {showTime && <TimeTile width={slotWidths.time} />}
+                        {showTaskCard && <TaskTile tasks={tasks} accent={accent} width={slotWidths.task} />}
+                        {settings.showFocus && (
+                          <FocusTile
+                            timer={timer}
+                            tasks={settings.showTasks ? tasks : undefined}
+                            minutes={settings.focusMinutes ?? 25}
+                            width={slotWidths.focus}
+                          />
+                        )}
+                        {showStatus && (
+                          <StatusTile
+                            privacy={privacy}
+                            battery={battery}
+                            accent={accent}
+                            page={statusPage}
+                            onPage={setStatusPage}
+                            width={slotWidths.status}
+                          />
+                        )}
+                        {showWallpaper && <WallpaperTile width={slotWidths.wallpaper} />}
+                        <AiOrbs providers={aiShown} tint={orbTint} />
+                      </div>
+                      {glanceOverflows && scrollEdge.left && (
+                        <button
+                          type="button"
+                          aria-label="Scroll cards left"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            scrollGlanceBy(-240)
+                          }}
+                          className="absolute left-1 top-1/2 z-20 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-black/75 text-white/85 shadow-lg backdrop-blur-md transition-colors hover:bg-black hover:text-white cursor-pointer"
+                        >
+                          <ChevronLeft size={14} strokeWidth={2.4} />
+                        </button>
                       )}
-                      {media && <MediaTile media={media} tint={albumTint} />}
-                      {showTime && <TimeTile />}
-                      {showTaskCard && <TaskTile tasks={tasks} accent={accent} />}
-                      {settings.showFocus && (
-                        <FocusTile timer={timer} tasks={settings.showTasks ? tasks : undefined} minutes={settings.focusMinutes ?? 25} />
+                      {glanceOverflows && scrollEdge.right && (
+                        <button
+                          type="button"
+                          aria-label="Scroll cards right"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            scrollGlanceBy(240)
+                          }}
+                          className="absolute right-1 top-1/2 z-20 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-black/75 text-white/85 shadow-lg backdrop-blur-md transition-colors hover:bg-black hover:text-white cursor-pointer"
+                        >
+                          <ChevronRight size={14} strokeWidth={2.4} />
+                        </button>
                       )}
-                      {showStatus && <StatusTile privacy={privacy} battery={battery} accent={accent} page={statusPage} onPage={setStatusPage} />}
-                      {Reflect.get(settings, 'showWallpaper') !== false && <WallpaperTile />}
-                      <AiOrbs providers={aiShown} tint={orbTint} />
                     </div>
                     </AloneContext.Provider>
                   ) : view === 'reminder' && ringing ? (

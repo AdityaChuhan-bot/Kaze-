@@ -33,6 +33,8 @@ export interface Settings {
   showAiUsage: boolean
   /** The Right now card: apps on the mic or camera, and the battery, while there are any. */
   showStatus: boolean
+  /** Live desktop wallpaper controls card. */
+  showWallpaper?: boolean
   ambientVideo: boolean
   startOnBoot: boolean
   notchStyle: NotchStyle
@@ -91,6 +93,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showFocus: false,
   showAiUsage: true,
   showStatus: false,
+  showWallpaper: true,
   ambientVideo: true,
   startOnBoot: true,
   notchStyle: 'black',
@@ -476,6 +479,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
           </Row>
           <Row title="Status" detail="Mic, camera, battery and PC usage">
             {card('showStatus', 'Status')}
+          </Row>
+          <Row title="Live Wallpaper" detail="Animated ASCII scenes, images and video">
+            <Switch
+              label="Live Wallpaper"
+              on={settings.showWallpaper !== false}
+              disabled={settings.showWallpaper === false && !fits('showWallpaper')}
+              onChange={(v) => set('showWallpaper', v)}
+            />
           </Row>
           <Row
             title="AI usage"

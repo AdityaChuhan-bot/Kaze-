@@ -65,12 +65,15 @@ export class AsciiRenderer {
   private statsAccumSkipped = 0;
   private statsLastEmit = 0;
   private pausedByHidden = false;
+  private ignoreVisibilityPause = false;
 
   constructor(
     canvas: HTMLCanvasElement,
     initialConfig: WallpaperConfig,
     onStats: (stats: EngineStats) => void,
+    options?: { ignoreVisibilityPause?: boolean },
   ) {
+    this.ignoreVisibilityPause = Boolean(options?.ignoreVisibilityPause);
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!context) {
@@ -295,6 +298,10 @@ export class AsciiRenderer {
   }
 
   private handleVisibilityChange(): void {
+    if (this.ignoreVisibilityPause) {
+      this.pausedByHidden = false;
+      return;
+    }
     this.pausedByHidden = document.visibilityState === 'hidden';
     if (!this.pausedByHidden && this.running) {
       this.lastRafTime = performance.now();

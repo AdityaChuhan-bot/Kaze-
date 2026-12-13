@@ -12,10 +12,11 @@ interface WallpaperCanvasProps {
   videoElement: HTMLVideoElement | null;
   imageElement: HTMLImageElement | null;
   onStats: (stats: EngineStats) => void;
+  ignoreVisibilityPause?: boolean;
 }
 
 export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvasProps>(
-  function WallpaperCanvas({ config, videoElement, imageElement, onStats }, ref) {
+  function WallpaperCanvas({ config, videoElement, imageElement, onStats, ignoreVisibilityPause = false }, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<AsciiRenderer | null>(null);
     const onStatsRef = useRef(onStats);
@@ -36,9 +37,14 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
       const canvas = canvasRef.current;
       if (!canvas) return;
 
-      const renderer = new AsciiRenderer(canvas, config, (stats) => {
-        onStatsRef.current(stats);
-      });
+      const renderer = new AsciiRenderer(
+        canvas,
+        config,
+        (stats) => {
+          onStatsRef.current(stats);
+        },
+        { ignoreVisibilityPause },
+      );
       rendererRef.current = renderer;
       renderer.setVideoElement(videoElement);
       renderer.setImageElement(imageElement);
@@ -83,17 +89,33 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
       if (!videoElement) return;
 
       const handleFrameUpdate = () => rendererRef.current?.requestFrame();
-      videoElement.addEventListener('seeked', handleFrameUpdate);
+      videoElement.addEventListener('loadedmetadata', handleFrameUpdate);
       videoElement.addEventListener('loadeddata', handleFrameUpdate);
+      videoElement.addEventListener('canplay', handleFrameUpdate);
+      videoElement.addEventListener('playing', handleFrameUpdate);
+      videoElement.addEventListener('seeked', handleFrameUpdate);
+      if (videoElement.readyState >= 2) handleFrameUpdate();
       return () => {
-        videoElement.removeEventListener('seeked', handleFrameUpdate);
+        videoElement.removeEventListener('loadedmetadata', handleFrameUpdate);
         videoElement.removeEventListener('loadeddata', handleFrameUpdate);
+        videoElement.removeEventListener('canplay', handleFrameUpdate);
+        videoElement.removeEventListener('playing', handleFrameUpdate);
+        videoElement.removeEventListener('seeked', handleFrameUpdate);
       };
     }, [videoElement]);
 
-    // Sync hidden HTMLImageElement bridge
+    // Sync hidden HTMLImageElement bridge and redraw once decoded
     useEffect(() => {
-      rendererRef.current?.setImageElement(imageElement);
+      const renderer = rendererRef.current;
+      renderer?.setImageElement(imageElement);
+      if (!imageElement) return;
+
+      const handleLoad = () => rendererRef.current?.requestFrame();
+      imageElement.addEventListener('load', handleLoad);
+      if (imageElement.complete && imageElement.naturalWidth > 0) handleLoad();
+      return () => {
+        imageElement.removeEventListener('load', handleLoad);
+      };
     }, [imageElement]);
 
     return (

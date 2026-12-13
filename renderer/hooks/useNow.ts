@@ -6,6 +6,7 @@ export const useNow = () => {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
+    setNow(new Date())
     const schedule = (): ReturnType<typeof setTimeout> =>
       setTimeout(() => {
         setNow(new Date())

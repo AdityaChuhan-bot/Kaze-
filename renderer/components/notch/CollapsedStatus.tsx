@@ -114,7 +114,19 @@ const MOMENT_COLOR: Partial<Record<Moment['kind'], string>> = { mic: MIC, camera
 
 /** The clock, 12-hour, with a small AM/PM. */
 const Clock: React.FC = () => {
-  const { clock, meridiem } = time12(useNow())
+  const now = useNow()
+  const [mounted, setMounted] = React.useState(false)
+  React.useEffect(() => {
+    setMounted(true)
+  }, [])
+  if (!mounted) {
+    return (
+      <span className="flex items-baseline gap-[3px] whitespace-nowrap font-semibold tabular-nums text-white/75" aria-hidden>
+        <span className="text-[10.5px]">&nbsp;</span>
+      </span>
+    )
+  }
+  const { clock, meridiem } = time12(now)
   return (
     <span className="flex items-baseline gap-[3px] whitespace-nowrap font-semibold tabular-nums text-white/75">
       <span className="text-[10.5px]">{clock}</span>

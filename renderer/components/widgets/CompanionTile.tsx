@@ -600,6 +600,8 @@ interface CompanionTileProps {
   /** Focus: the lengths panel is open. Reminder: the list and form are showing. */
   open: boolean
   onToggle: () => void
+  /** Responsive width override when the display is narrow. */
+  width?: number
 }
 
 /**
@@ -623,6 +625,7 @@ export const CompanionTile: React.FC<CompanionTileProps> = ({
   onMinutes,
   open,
   onToggle,
+  width,
 }) => {
   const [customMin, setCustomMin] = useState('')
   const [customSec, setCustomSec] = useState('')
@@ -683,7 +686,7 @@ export const CompanionTile: React.FC<CompanionTileProps> = ({
 
   return (
     <Tile
-      width={showLengths ? COMPANION_OPEN_WIDTH : mode === 'reminder' && open ? COMPANION_REMINDER_WIDTH : mode === 'time' && open ? COMPANION_TIME_WIDTH : COMPANION_WIDTH}
+      width={width ?? (showLengths ? COMPANION_OPEN_WIDTH : mode === 'reminder' && open ? COMPANION_REMINDER_WIDTH : mode === 'time' && open ? COMPANION_TIME_WIDTH : COMPANION_WIDTH)}
       onClick={mode === 'reminder' || mode === 'time' ? onToggle : undefined}
       label={mode === 'time' ? (open ? 'Fold the day' : 'Show the day') : open ? 'Fold the reminders' : 'Show the reminders'}
       clip={false}

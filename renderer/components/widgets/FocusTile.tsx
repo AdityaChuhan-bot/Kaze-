@@ -24,7 +24,7 @@ const clock = (ms: number) => {
  * *on* something. The ring fills as the session passes; the task sits under
  * the countdown, tickable when it is done. Tap the card to start or pause.
  */
-export const FocusTile: React.FC<{ timer: Timer; tasks?: TaskStore; minutes: number }> = ({ timer, tasks, minutes }) => {
+export const FocusTile: React.FC<{ timer: Timer; tasks?: TaskStore; minutes: number; width?: number }> = ({ timer, tasks, minutes, width = FOCUS_WIDTH }) => {
   const { remainingMs, durationMs, isRunning, finished, start, stop } = timer
   const paused = !isRunning && remainingMs > 0 && !finished
   const active = isRunning || paused
@@ -33,7 +33,7 @@ export const FocusTile: React.FC<{ timer: Timer; tasks?: TaskStore; minutes: num
 
   return (
     <Tile
-      width={FOCUS_WIDTH}
+      width={width}
       label={isRunning ? 'Pause focus' : 'Start focus'}
       onClick={adding ? undefined : () => (isRunning ? stop() : paused ? start(remainingMs / 1000) : start(lengthSeconds(minutes)))}
     >

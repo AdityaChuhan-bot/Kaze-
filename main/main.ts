@@ -11,6 +11,7 @@ import { setupNotchWindows } from './display'
 import { applyContentProtection } from './ipc/system'
 import { startUpdater } from './updater'
 import { checkAndApplyFullscreenState, isTucked, stopFullscreenWatch } from './fullscreen'
+import { stopWallpaper } from './wallpaper/wallpaperWindow'
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -166,7 +167,12 @@ app.whenReady().then(() => {
   setTimeout(checkAndApplyFullscreenState, 2000)
 })
 
+app.on('before-quit', () => {
+  stopWallpaper()
+})
+
 app.on('window-all-closed', () => {
+  stopWallpaper()
   stopSmtc()
   stopMediaIpc()
   stopPrivacyIpc()

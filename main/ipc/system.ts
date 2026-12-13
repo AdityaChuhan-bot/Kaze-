@@ -2,6 +2,7 @@
 import { BrowserWindow, desktopCapturer, ipcMain, screen } from 'electron'
 import os from 'os'
 import { readStore } from '../store'
+import { notchWindows } from '../display'
 
 /** Notch windows whose Glass backdrop is live. */
 const glassOn = new Set<number>()
@@ -14,7 +15,7 @@ const glassOn = new Set<number>()
  */
 export const applyContentProtection = () => {
   const hide = readStore().settings?.hideInScreenshots === true
-  for (const window of BrowserWindow.getAllWindows()) window.setContentProtection(hide || glassOn.has(window.id))
+  for (const [, window] of notchWindows()) window.setContentProtection(hide || glassOn.has(window.id))
 }
 
 export function registerSystemIpc() {

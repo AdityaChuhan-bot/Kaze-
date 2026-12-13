@@ -187,14 +187,15 @@ export const StatusTile: React.FC<{
   accent: string
   page: StatusPage
   onPage: (page: StatusPage) => void
-}> = ({ privacy, battery, accent, page, onPage }) => {
+  width?: number
+}> = ({ privacy, battery, accent, page, onPage, width = STATUS_WIDTH }) => {
   const hasNowContent = hasRightNowContent(privacy, battery)
   // Fallback to Usage if no active Right Now items exist
   const activeFace = hasNowContent ? page : 'usage'
   const dir = activeFace === 'usage' ? 1 : -1
 
   return (
-    <Tile width={STATUS_WIDTH}>
+    <Tile width={width}>
       <div className="flex h-full flex-col justify-between">
         {/* Sleek Segmented Header Bar */}
         <div className="flex items-center justify-between gap-1 pb-1">

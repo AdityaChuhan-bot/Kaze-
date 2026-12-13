@@ -45,9 +45,9 @@ const Bars: React.FC<{ playing: boolean; color: string }> = ({ playing, color })
   </span>
 )
 
-export const MediaTile: React.FC<{ media: NowPlaying; tint: string }> = ({ media, tint }) => (
+export const MediaTile: React.FC<{ media: NowPlaying; tint: string; width?: number }> = ({ media, tint, width = MEDIA_WIDTH }) => (
   <Tile
-    width={MEDIA_WIDTH}
+    width={width}
     tinted
     glow={`radial-gradient(70% 150% at 14% 50%, rgba(${tint}, 0.4), rgba(${tint}, 0.08) 55%, transparent 78%)`}
   >
@@ -109,11 +109,11 @@ const partOfDay = (now: Date) => {
 }
 
 /** The time, when there is no music to lead with. */
-export const TimeTile: React.FC = () => {
+export const TimeTile: React.FC<{ width?: number }> = ({ width = TIME_WIDTH }) => {
   const now = useNow()
 
   return (
-    <Tile width={TIME_WIDTH}>
+    <Tile width={width}>
       {/* Stacked and centred: a clock is read, not scanned. */}
       <div className="flex h-full flex-col justify-center">
         <TileLabel>{`${now.toLocaleDateString(undefined, { weekday: 'long' })} ${partOfDay(now)}`}</TileLabel>
@@ -137,7 +137,7 @@ const SHOWN = 3
  * circle, strikes the text, and lets the row slide away a beat later, so the
  * list settles rather than jumps.
  */
-export const TaskTile: React.FC<{ tasks: TaskStore; accent: string }> = ({ tasks, accent }) => {
+export const TaskTile: React.FC<{ tasks: TaskStore; accent: string; width?: number }> = ({ tasks, accent, width = TASK_WIDTH }) => {
   const open = tasks.tasks.filter((task) => !task.done)
   const [adding, setAdding] = useState(false)
   const [ticked, setTicked] = useState<string[]>([])
@@ -152,7 +152,7 @@ export const TaskTile: React.FC<{ tasks: TaskStore; accent: string }> = ({ tasks
   }
 
   return (
-    <Tile width={TASK_WIDTH}>
+    <Tile width={width}>
       <div className="flex h-full flex-col">
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-baseline gap-1.5 leading-none">
