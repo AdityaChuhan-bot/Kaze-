@@ -1,6 +1,0 @@
-{
-  "name": "Kaze — ASCII Live Wallpaper",
-  "description": "Lightweight 60fps desktop live wallpaper studio with anime and minimalist ASCII landscapes, video-to-ASCII playback, and an Apple-inspired Dynamic Island controller.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

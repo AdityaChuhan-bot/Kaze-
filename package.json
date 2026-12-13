@@ -1,58 +1,46 @@
 {
-    "name":  "react-example",
-    "private":  true,
-    "version":  "0.0.0",
-    "type":  "module",
-    "scripts":  {
-                    "dev":  "vite --port=3000 --host=0.0.0.0",
-                    "build":  "vite build",
-                    "preview":  "vite preview",
-                    "clean":  "rm -rf dist server.js",
-                    "lint":  "tsc --noEmit",
-                    "electron:exe":  "npx vite build --base=./ \u0026\u0026 npx electron-builder --win portable"
-                },
-    "dependencies":  {
-                         "@google/genai":  "^2.4.0",
-                         "@tailwindcss/vite":  "^4.3.3",
-                         "@vitejs/plugin-react":  "^6.1.1",
-                         "dotenv":  "^17.2.3",
-                         "express":  "^4.21.2",
-                         "lucide-react":  "^0.546.0",
-                         "motion":  "^12.23.24",
-                         "react":  "^19.0.1",
-                         "react-dom":  "^19.0.1",
-                         "vite":  "^8.3.0"
-                     },
-    "devDependencies":  {
-                            "@types/express":  "^4.17.21",
-                            "@types/node":  "^22.14.0",
-                            "@types/react":  "^19.3.0",
-                            "@types/react-dom":  "^19.3.0",
-                            "autoprefixer":  "^10.4.21",
-                            "electron":  "^45.7.0",
-                            "electron-builder":  "^26.18.0",
-                            "esbuild":  "^0.25.0",
-                            "tailwindcss":  "^4.3.3",
-                            "tsx":  "^4.21.0",
-                            "typescript":  "^7.0.2"
-                        },
-    "main":  "electron/main.cjs",
-    "build":  {
-                  "appId":  "com.aditya.kaze.wallpaper",
-                  "productName":  "Kaze ASCII Wallpaper",
-                  "directories":  {
-                                      "output":  "release"
-                                  },
-                  "files":  [
-                                "dist/**/*",
-                                "electron/**/*",
-                                "package.json"
-                            ],
-                  "win":  {
-                              "target":  [
-                                             "portable"
-                                         ],
-                              "signAndEditExecutable":  false
-                          }
-              }
+  "private": true,
+  "name": "desknotch",
+  "productName": "DeskNotch",
+  "description": "DeskNotch is an app for Windows that gives you a notch, just like the Apple devices",
+  "version": "1.0.6",
+  "author": "Devezio",
+  "license": "MIT",
+  "copyright": "Copyright © 2026 Devezio",
+  "appId": "com.devezio.desknotch",
+  "type": "module",
+  "main": "app/main.js",
+  "scripts": {
+    "dev": "npm run clean:port && node scripts/patch-nextron.cjs && nextron --startup-delay 20000",
+    "dev:norestart": "node scripts/patch-nextron.cjs && set NEXTRON_NO_RESTART=1 && nextron --startup-delay 20000",
+    "build": "nextron build",
+    "clean:port": "npx --yes kill-port 8888",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "dependencies": {
+    "@coooookies/windows-smtc-monitor": "^1.0.12",
+    "bot-avatars": "^0.1.1",
+    "clsx": "^2.1.1",
+    "electron-serve": "^3.0.0",
+    "electron-updater": "^6.8.9",
+    "geist": "^1.7.2",
+    "lucide-react": "^1.48.0",
+    "motion": "^13.4.0",
+    "tailwind-merge": "^3.7.0",
+    "thinking-orbs": "^0.3.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.2.14",
+    "electron": "^43.3.0",
+    "electron-builder": "^26.15.3",
+    "next": "^16.3.0",
+    "nextron": "^10.3.0",
+    "postcss": "^8.5.26",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2"
+  }
 }

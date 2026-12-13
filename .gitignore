@@ -1,10 +1,14 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
+# dependencies
+node_modules
 
-release/
+# next.js
+.next
+next-env.d.ts
+
+# build
+/app
+/dist
+
+# marketing / store assets (local only)
+/reel
+/resources/store
