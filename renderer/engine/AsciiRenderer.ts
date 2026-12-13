@@ -3,7 +3,6 @@ import {
   CharsetId,
   ColorFilterId,
   EngineStats,
-  PerformancePreset,
   WallpaperConfig,
 } from '../types/wallpaper';
 import { buildRgb64Palette, CHARSETS, COLOR_FILTERS, SPECIAL_GLYPHS } from './charsets';

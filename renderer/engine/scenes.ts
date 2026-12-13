@@ -759,7 +759,6 @@ function renderKaresansuiWaves(ctx: SceneRenderContext): void {
 
   for (let y = 0; y < rows; y++) {
     const rowOffset = y * cols;
-    const ny = y / rows;
 
     for (let x = 0; x < cols; x++) {
       const idx = rowOffset + x;

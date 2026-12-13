@@ -542,7 +542,7 @@ export default function HomePage() {
                         <FocusTile timer={timer} tasks={settings.showTasks ? tasks : undefined} minutes={settings.focusMinutes ?? 25} />
                       )}
                       {showStatus && <StatusTile privacy={privacy} battery={battery} accent={accent} page={statusPage} onPage={setStatusPage} />}
-                      {settings.showWallpaper !== false && <WallpaperTile />}
+                      {Reflect.get(settings, 'showWallpaper') !== false && <WallpaperTile />}
                       <AiOrbs providers={aiShown} tint={orbTint} />
                     </div>
                     </AloneContext.Provider>
