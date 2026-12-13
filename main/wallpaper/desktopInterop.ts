@@ -1,19 +1,16 @@
 import { spawn } from 'child_process'
 import type { BrowserWindow } from 'electron'
-import type { Rect } from './virtualDesktop'
+import type { Rect } from './displayRegistry'
 
 const DESKTOP_ATTACH_CSHARP = `
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
 public static class DesktopAttach {
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
-    private const int SM_XVIRTUALSCREEN = 76;
-    private const int SM_YVIRTUALSCREEN = 77;
-    private const int SM_CXVIRTUALSCREEN = 78;
-    private const int SM_CYVIRTUALSCREEN = 79;
     private const long WS_CHILD = 0x40000000L;
     private const long WS_VISIBLE = 0x10000000L;
     private const long WS_POPUP = unchecked((long)0x80000000L);
@@ -62,8 +59,6 @@ public static class DesktopAttach {
     public static extern int GetClassName(IntPtr hwnd, StringBuilder sb, int maxCount);
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
-    [DllImport("user32.dll")]
-    public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll", SetLastError = true)]
@@ -99,21 +94,13 @@ public static class DesktopAttach {
         return string.Format("{0},{1},{2},{3}", r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
     }
 
-    private static string GetVirtualRectString(out int vx, out int vy, out int vw, out int vh) {
-        vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        return string.Format("{0},{1},{2},{3}", vx, vy, vw, vh);
-    }
-
-    private static string BuildOutput(string status, IntPtr parent, int reqX, int reqY, int reqW, int reqH, int clientX, int clientY, string virtualStr, IntPtr child) {
+    private static string BuildOutput(string status, IntPtr parent, int reqX, int reqY, int reqW, int reqH, int clientX, int clientY, IntPtr child) {
         RECT actual;
         string actualStr = GetWindowRect(child, out actual) ? FormatRect(actual) : "0,0,0,0";
         RECT parentRect;
         string parentStr = (parent != IntPtr.Zero && GetWindowRect(parent, out parentRect)) ? FormatRect(parentRect) : "0,0,0,0";
-        return string.Format("{0}|parent={1}|parentRect={2}|virtual={3}|requested={4},{5},{6},{7}|client={8},{9}|actual={10}",
-            status, parent.ToInt64(), parentStr, virtualStr, reqX, reqY, reqW, reqH, clientX, clientY, actualStr);
+        return string.Format("{0}|parent={1}|parentRect={2}|requested={3},{4},{5},{6}|client={7},{8}|actual={9}",
+            status, parent.ToInt64(), parentStr, reqX, reqY, reqW, reqH, clientX, clientY, actualStr);
     }
 
     private static bool Reparent(IntPtr child, IntPtr parent, bool useLayered) {
@@ -162,23 +149,24 @@ public static class DesktopAttach {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
+    /**
+     * Attaches ONE per-monitor wallpaper HWND behind desktop icons (SHELLDLL_DefView)
+     * at that monitor's exact physical screen rectangle (x, y, width, height).
+     *
+     * Multi-monitor safety on Windows 11 24H2+ (raised desktop under Progman):
+     *   - Every wallpaper window is placed directly after SHELLDLL_DefView.
+     *   - Every Explorer static WorkerW child under Progman is anchored at HWND_BOTTOM
+     *     (NEVER directly behind a single wallpaper child!), so attaching Monitor 2
+     *     can never push Explorer's WorkerW in front of Monitor 1.
+     */
     public static string Attach(long hwndValue, int x, int y, int width, int height) {
         EnsurePerMonitorDpiAware();
         IntPtr child = new IntPtr(hwndValue);
-        int vx, vy, vw, vh;
-        string virtualStr = GetVirtualRectString(out vx, out vy, out vw, out vh);
-
-        // Prefer the OS's authoritative virtual-desktop physical bounds when available so
-        // mixed-DPI multi-monitor arrangements align down to the exact physical pixel.
-        int targetX = vw > 0 && vh > 0 ? vx : x;
-        int targetY = vw > 0 && vh > 0 ? vy : y;
-        int targetW = vw > 0 && vh > 0 ? vw : width;
-        int targetH = vw > 0 && vh > 0 ? vh : height;
 
         IntPtr progman = FindWindow("Progman", null);
         if (progman == IntPtr.Zero) {
             BottomFallback(child);
-            return BuildOutput("no-progman", IntPtr.Zero, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+            return BuildOutput("no-progman", IntPtr.Zero, x, y, width, height, x, y, child);
         }
 
         // Ask Explorer to ensure the desktop wallpaper WorkerW layer exists (Win10 + Win11 23H2/24H2+).
@@ -189,29 +177,32 @@ public static class DesktopAttach {
         // Raised desktop layout (Windows 11 24H2+): SHELLDLL_DefView and WorkerW
         // are both children of Progman rather than top-level siblings.
         IntPtr raisedShell = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
-        IntPtr raisedWorker = IntPtr.Zero;
+        List<IntPtr> raisedWorkers = new List<IntPtr>();
         if (raisedShell != IntPtr.Zero) {
             IntPtr after = IntPtr.Zero;
             while ((after = FindWindowEx(progman, after, "WorkerW", null)) != IntPtr.Zero) {
-                raisedWorker = after;
+                raisedWorkers.Add(after);
             }
         }
 
-        if (raisedShell != IntPtr.Zero && raisedWorker != IntPtr.Zero) {
+        if (raisedShell != IntPtr.Zero && raisedWorkers.Count > 0) {
             if (!Reparent(child, progman, true)) {
                 BottomFallback(child);
-                return BuildOutput("setparent-failed", progman, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+                return BuildOutput("setparent-failed", progman, x, y, width, height, x, y, child);
             }
             int cx, cy;
-            PositionInParent(child, progman, raisedShell, 0, targetX, targetY, targetW, targetH, out cx, out cy);
-            // Place Explorer's static WorkerW directly behind our single virtual-desktop wallpaper window.
-            SetWindowPos(raisedWorker, child, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            return BuildOutput("raised-ok", progman, targetX, targetY, targetW, targetH, cx, cy, virtualStr, child);
+            PositionInParent(child, progman, raisedShell, 0, x, y, width, height, out cx, out cy);
+            // Keep Explorer's static WorkerW layer(s) strictly at the bottom of Progman's child stack
+            // so all independent per-monitor wallpaper HWNDs remain visible above it and below icons.
+            foreach (IntPtr worker in raisedWorkers) {
+                SetWindowPos(worker, HWND_BOTTOM, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return BuildOutput("raised-ok", progman, x, y, width, height, cx, cy, child);
         }
 
-        // Classic layout: find the top-level WorkerW immediately after the
-        // top-level window that owns SHELLDLL_DefView.
+        // Classic layout (Win10 & Win11 23H2): find the top-level WorkerW immediately after
+        // the top-level window that owns SHELLDLL_DefView.
         IntPtr classicWorker = IntPtr.Zero;
         EnumWindows((top, data) => {
             IntPtr shell = FindWindowEx(top, IntPtr.Zero, "SHELLDLL_DefView", null);
@@ -225,56 +216,49 @@ public static class DesktopAttach {
         if (classicWorker != IntPtr.Zero) {
             if (!Reparent(child, classicWorker, false)) {
                 BottomFallback(child);
-                return BuildOutput("setparent-failed", classicWorker, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+                return BuildOutput("setparent-failed", classicWorker, x, y, width, height, x, y, child);
             }
             int cx, cy;
-            PositionInParent(child, classicWorker, IntPtr.Zero, 0, targetX, targetY, targetW, targetH, out cx, out cy);
-            return BuildOutput("classic-ok", classicWorker, targetX, targetY, targetW, targetH, cx, cy, virtualStr, child);
+            PositionInParent(child, classicWorker, IntPtr.Zero, 0, x, y, width, height, out cx, out cy);
+            return BuildOutput("classic-ok", classicWorker, x, y, width, height, cx, cy, child);
         }
 
         // Secondary raised fallback when SHELLDLL_DefView is directly under Progman without a WorkerW sibling.
         if (raisedShell != IntPtr.Zero) {
             if (!Reparent(child, progman, true)) {
                 BottomFallback(child);
-                return BuildOutput("setparent-failed", progman, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+                return BuildOutput("setparent-failed", progman, x, y, width, height, x, y, child);
             }
             int cx, cy;
-            PositionInParent(child, progman, raisedShell, 0, targetX, targetY, targetW, targetH, out cx, out cy);
-            return BuildOutput("raised-ok", progman, targetX, targetY, targetW, targetH, cx, cy, virtualStr, child);
+            PositionInParent(child, progman, raisedShell, 0, x, y, width, height, out cx, out cy);
+            return BuildOutput("raised-ok", progman, x, y, width, height, cx, cy, child);
         }
 
         BottomFallback(child);
-        return BuildOutput("no-workerw", IntPtr.Zero, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+        return BuildOutput("no-workerw", IntPtr.Zero, x, y, width, height, x, y, child);
     }
 
     public static string Reposition(long hwndValue, int x, int y, int width, int height) {
         EnsurePerMonitorDpiAware();
         IntPtr child = new IntPtr(hwndValue);
-        int vx, vy, vw, vh;
-        string virtualStr = GetVirtualRectString(out vx, out vy, out vw, out vh);
-
-        int targetX = vw > 0 && vh > 0 ? vx : x;
-        int targetY = vw > 0 && vh > 0 ? vy : y;
-        int targetW = vw > 0 && vh > 0 ? vw : width;
-        int targetH = vw > 0 && vh > 0 ? vh : height;
 
         IntPtr parent = GetParent(child);
         if (parent == IntPtr.Zero || !IsWindow(parent)) {
-            return BuildOutput("not-attached", IntPtr.Zero, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+            return BuildOutput("not-attached", IntPtr.Zero, x, y, width, height, x, y, child);
         }
 
         StringBuilder cls = new StringBuilder(64);
         GetClassName(parent, cls, 64);
         string parentClass = cls.ToString();
         if (parentClass != "Progman" && parentClass != "WorkerW") {
-            return BuildOutput("not-attached", parent, targetX, targetY, targetW, targetH, targetX, targetY, virtualStr, child);
+            return BuildOutput("not-attached", parent, x, y, width, height, x, y, child);
         }
 
-        // Keep existing desktop Z-order intact; only update parent-relative rectangle.
+        // Preserve existing desktop Z-order; only update this monitor's parent-relative physical rect.
         int cx, cy;
-        PositionInParent(child, parent, IntPtr.Zero, SWP_NOZORDER, targetX, targetY, targetW, targetH, out cx, out cy);
+        PositionInParent(child, parent, IntPtr.Zero, SWP_NOZORDER, x, y, width, height, out cx, out cy);
         string mode = parentClass == "Progman" ? "raised-ok" : "classic-ok";
-        return BuildOutput(mode, parent, targetX, targetY, targetW, targetH, cx, cy, virtualStr, child);
+        return BuildOutput(mode, parent, x, y, width, height, cx, cy, child);
     }
 }
 `
@@ -309,7 +293,6 @@ export interface AttachOutcome {
   detail?: string
   parentHwnd?: string
   parentRect?: Rect
-  virtualScreenRect?: Rect
   requestedPhysical?: Rect
   clientOffset?: { x: number; y: number }
   actualRect?: Rect
@@ -367,7 +350,6 @@ export function parseStructuredLine(line: string): AttachOutcome | null {
     detail,
     parentHwnd: map.get('parent'),
     parentRect: parseRect(map.get('parentRect')),
-    virtualScreenRect: parseRect(map.get('virtual')),
     requestedPhysical: parseRect(map.get('requested')),
     clientOffset,
     actualRect: parseRect(map.get('actual')),
@@ -471,9 +453,8 @@ function runDesktopScript(
 }
 
 /**
- * Attaches the single virtual-desktop wallpaper HWND behind Windows desktop icons.
- * Converts screen physical coordinates into the parent HWND's client coordinate
- * system and returns the verified GetWindowRect after attachment.
+ * Attaches a single monitor's wallpaper HWND behind desktop icons at that
+ * display's exact physical bounds, without disturbing sibling monitor windows.
  */
 export function attachBehindIcons(
   win: BrowserWindow,
@@ -484,8 +465,8 @@ export function attachBehindIcons(
 }
 
 /**
- * Updates the already-attached wallpaper HWND's rectangle after monitor
- * add/remove/resolution/DPI changes without repeating Z-order manipulation.
+ * Repositions an already-attached per-monitor wallpaper HWND after resolution,
+ * DPI, orientation, or arrangement changes without repeating Z-order churn.
  */
 export function repositionAttachedWallpaper(
   win: BrowserWindow,

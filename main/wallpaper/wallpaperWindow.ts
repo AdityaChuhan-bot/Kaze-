@@ -8,127 +8,158 @@ import {
   type AttachOutcome,
   type AttachResult,
 } from './desktopInterop'
-import { setActiveMediaFile, stopMediaServer } from './mediaServer'
+import { pruneMediaFiles, registerMediaFile, stopMediaServer } from './mediaServer'
 import {
-  computeVirtualDesktopGeometry,
+  computeDisplayDescriptors,
+  createDefaultMonitorConfig,
+  monitorRectOverlapsDisplay,
+  normalizeWallpaperStoreState,
+  reconcileDisplayAssignments,
   rectsEqual,
+  resolveEffectiveMonitorConfig,
+  sanitizeMonitorConfig,
+  type DisplayDescriptor,
   type Rect,
-  type VirtualDesktopGeometry,
-} from './virtualDesktop'
+} from './displayRegistry'
 import { checkAndApplyFullscreenState, onFullscreenChange, startFullscreenWatch } from '../fullscreen'
 import { notchWindows } from '../display'
-import { readStore, writeStore, type WallpaperStoreState } from '../store'
+import {
+  readStore,
+  writeStore,
+  type MonitorWallpaperConfig,
+  type WallpaperPlaybackMode,
+  type WallpaperStoreState,
+} from '../store'
 
 const isProd = process.env.NODE_ENV === 'production'
 
 export type WallpaperRuntimeStatus = 'idle' | 'starting' | 'active' | 'degraded' | 'error'
+export type MonitorControlAction = 'play' | 'pause' | 'toggle' | 'restart' | 'clear'
+export type AllMonitorControlAction = 'play' | 'pause' | 'restart'
 
-export interface WallpaperStatePayload extends WallpaperStoreState {
+export interface ResolvedDisplayWallpaperState {
+  display: DisplayDescriptor
+  /** Persisted independent config for this display (retained even in Duplicate mode). */
+  assignedConfig: MonitorWallpaperConfig
+  /** Effective config currently rendered on this display (takes mode into account). */
+  effectiveConfig: MonitorWallpaperConfig
   mediaUrl: string | null
   status: WallpaperRuntimeStatus
   attachMode: 'raised-ok' | 'classic-ok' | null
   error: string | null
+  pausedByFullscreen: boolean
+  syncEpoch: number
+}
+
+export interface WallpaperSystemState {
+  enabled: boolean
+  mode: WallpaperPlaybackMode
+  shared: MonitorWallpaperConfig
+  sharedMediaUrl: string | null
+  sharedMediaError: string | null
+  displays: ResolvedDisplayWallpaperState[]
+  /** Persisted assignments for displays that are currently disconnected. */
+  offlineMonitors: Array<{
+    id: string
+    label: string
+    resolutionLabel: string
+    config: MonitorWallpaperConfig
+  }>
+  dynamicElementEnabled: boolean
+  latitude: number | null
+  longitude: number | null
+  status: WallpaperRuntimeStatus
+  error: string | null
+  syncEpoch: number
+}
+
+export interface DisplayWallpaperPayload {
+  displayId: string
+  enabled: boolean
+  mode: WallpaperPlaybackMode
+  config: MonitorWallpaperConfig
+  mediaUrl: string | null
+  mediaError: string | null
+  paused: boolean
+  syncEpoch: number
+  dynamicElementEnabled: boolean
+  latitude: number | null
+  longitude: number | null
+  display: DisplayDescriptor | null
+}
+
+interface MonitorWindowEntry {
+  displayId: string
+  descriptor: DisplayDescriptor
+  win: BrowserWindow
+  isAttached: boolean
+  attachMode: 'raised-ok' | 'classic-ok' | null
+  attachError: string | null
+  mediaError: string | null
+  status: WallpaperRuntimeStatus
+  pausedByFullscreen: boolean
+  lastDipBounds: Rect
+  lastPhysicalBounds: Rect
 }
 
 /**
- * Independent single-window desktop wallpaper layer spanning the entire Windows
- * virtual desktop across all connected displays. Completely decoupled from the
- * Dynamic Island (notch) windows.
+ * Per-monitor independent wallpaper window manager.
+ *
+ * Maintains strictly ONE BrowserWindow per connected physical display, each with
+ * its own renderer process/tree and independent <video>/<img>/<canvas> lifecycle.
+ * Completely independent from Dynamic Island (`notchWindows`).
  */
-let wallpaperWin: BrowserWindow | null = null
-let isAttached = false
-let lastDipBounds: Rect | null = null
-let lastPhysicalBounds: Rect | null = null
-let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null
-let pendingSyncOp: Promise<void> = Promise.resolve()
-let unsubscribeFullscreen: (() => void) | null = null
+const monitorWindows = new Map<string, MonitorWindowEntry>()
+const resolvedMediaCache = new Map<string, { url: string | null; error: string | null }>()
+
 let enabled = false
-
-let runtimeMediaUrl: string | null = null
-let runtimeStatus: WallpaperRuntimeStatus = 'idle'
-let runtimeAttachMode: 'raised-ok' | 'classic-ok' | null = null
-let runtimeAttachError: string | null = null
-let runtimeMediaError: string | null = null
-
-const DEFAULT_PERSISTED: WallpaperStoreState = {
-  enabled: false,
-  config: null,
-  activeFilePath: null,
-  dynamicElementEnabled: true,
-  latitude: null,
-  longitude: null,
-}
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let pendingDesktopOp: Promise<void> = Promise.resolve()
+let unsubscribeFullscreen: (() => void) | null = null
+let duplicateSyncEpoch = Date.now()
+let screenListenersBound = false
 
 function resolvePreloadPath(): string {
-  // In Nextron's webpack bundle, main.ts and wallpaperWindow.ts are compiled into
-  // app/main.js alongside app/preload.js (matching main/main.ts and main/smtc.ts).
   const direct = path.join(import.meta.dirname, 'preload.js')
   if (fs.existsSync(direct)) return direct
   return path.join(import.meta.dirname, '..', 'preload.js')
 }
 
-function getPersistedState(): WallpaperStoreState {
-  return readStore().wallpaper ?? { ...DEFAULT_PERSISTED }
-}
-
-function computeStatus(): { status: WallpaperRuntimeStatus; error: string | null } {
-  const persisted = getPersistedState()
-  if (!persisted.enabled) {
-    return { status: 'idle', error: null }
-  }
-  if (runtimeMediaError) {
-    return { status: 'error', error: runtimeMediaError }
-  }
-  if (runtimeAttachError) {
-    return { status: runtimeStatus === 'error' ? 'error' : 'degraded', error: runtimeAttachError }
-  }
-  return { status: runtimeStatus, error: null }
-}
-
-export function getWallpaperState(): WallpaperStatePayload {
-  const persisted = getPersistedState()
-  const { status, error } = computeStatus()
-  return {
-    ...persisted,
-    mediaUrl: runtimeMediaUrl,
-    status,
-    attachMode: runtimeAttachMode,
-    error,
-  }
-}
-
-function getCurrentVirtualDesktop(): VirtualDesktopGeometry {
-  const displays = screen.getAllDisplays()
-  return computeVirtualDesktopGeometry(displays, (display) =>
+function getConnectedDescriptors(): DisplayDescriptor[] {
+  const all = screen.getAllDisplays()
+  const primary = screen.getPrimaryDisplay()
+  return computeDisplayDescriptors(all, primary?.id ?? null, (display) =>
     screen.dipToScreenRect(null, display.bounds),
   )
 }
 
-function logGeometry(reason: string, geometry: VirtualDesktopGeometry) {
-  console.info(
-    `[wallpaper] ${reason} — displays (${geometry.displays.length}):`,
-    geometry.displays.map((d) => ({
-      id: d.id,
-      label: d.label,
-      scaleFactor: d.scaleFactor,
-      dipBounds: d.dipBounds,
-      physicalBounds: d.physicalBounds,
-    })),
-  )
-  console.info('[wallpaper] virtual desktop rect:', {
-    dipBounds: geometry.dipBounds,
-    physicalBounds: geometry.physicalBounds,
+function getPersistedState(descriptors?: DisplayDescriptor[]): WallpaperStoreState {
+  const store = readStore()
+  const primaryId = descriptors?.find((d) => d.isPrimary)?.id ?? descriptors?.[0]?.id
+  return normalizeWallpaperStoreState(store.wallpaper, primaryId)
+}
+
+function persistState(next: WallpaperStoreState) {
+  const store = readStore()
+  writeStore({ ...store, wallpaper: next })
+}
+
+function enqueueDesktopOp(task: () => Promise<void>) {
+  pendingDesktopOp = pendingDesktopOp.then(task).catch((error) => {
+    console.error('[wallpaper] desktop sync operation failed:', error)
   })
 }
 
-function logAttachOutcome(op: 'attach' | 'reposition', outcome: AttachOutcome) {
-  console.info(`[wallpaper] desktop ${op} result:`, {
+function logAttachOutcome(display: DisplayDescriptor, op: 'attach' | 'reposition', outcome: AttachOutcome) {
+  console.info(`[wallpaper] display ${display.id} (${display.label}) ${op}:`, {
+    dipBounds: display.dipBounds,
+    physicalBounds: display.physicalBounds,
+    scaleFactor: display.scaleFactor,
+    rotation: display.rotation,
     status: outcome.status,
     success: isAttachSuccess(outcome.status),
-    mode: isAttachSuccess(outcome.status) ? outcome.status : null,
     parentHwnd: outcome.parentHwnd ?? null,
     parentRect: outcome.parentRect ?? null,
-    virtualScreenRect: outcome.virtualScreenRect ?? null,
     requestedPhysical: outcome.requestedPhysical ?? null,
     clientOffset: outcome.clientOffset ?? null,
     actualRect: outcome.actualRect ?? null,
@@ -136,118 +167,297 @@ function logAttachOutcome(op: 'attach' | 'reposition', outcome: AttachOutcome) {
   })
 }
 
-function sendToWallpaper(channel: string, payload: unknown) {
-  if (wallpaperWin && !wallpaperWin.isDestroyed()) {
-    wallpaperWin.webContents.send(channel, payload)
+async function resolveAllReferencedMedia(state: WallpaperStoreState, descriptors: DisplayDescriptor[]) {
+  const paths = new Set<string>()
+
+  if (state.shared.filePath && (state.shared.sourceType === 'video' || state.shared.sourceType === 'image')) {
+    paths.add(state.shared.filePath)
+  }
+
+  for (const descriptor of descriptors) {
+    const assigned = state.monitors[descriptor.id]
+    if (assigned?.filePath && (assigned.sourceType === 'video' || assigned.sourceType === 'image')) {
+      paths.add(assigned.filePath)
+    }
+    const effective = resolveEffectiveMonitorConfig(state, descriptor.id)
+    if (effective.filePath && (effective.sourceType === 'video' || effective.sourceType === 'image')) {
+      paths.add(effective.filePath)
+    }
+  }
+
+  pruneMediaFiles(paths)
+
+  // Drop stale cache entries no longer referenced.
+  for (const cachedPath of Array.from(resolvedMediaCache.keys())) {
+    if (!paths.has(cachedPath)) {
+      resolvedMediaCache.delete(cachedPath)
+    }
+  }
+
+  await Promise.all(
+    Array.from(paths).map(async (filePath) => {
+      const result = await registerMediaFile(filePath)
+      resolvedMediaCache.set(filePath, result)
+    }),
+  )
+}
+
+function lookupMedia(config: MonitorWallpaperConfig): { url: string | null; error: string | null } {
+  if (!config.filePath || (config.sourceType !== 'video' && config.sourceType !== 'image')) {
+    return { url: null, error: null }
+  }
+  return resolvedMediaCache.get(config.filePath) ?? { url: null, error: null }
+}
+
+function buildDisplayPayload(
+  state: WallpaperStoreState,
+  descriptor: DisplayDescriptor | null,
+  displayId: string,
+): DisplayWallpaperPayload {
+  const effective = resolveEffectiveMonitorConfig(state, displayId)
+  const media = lookupMedia(effective)
+  const entry = monitorWindows.get(displayId)
+  return {
+    displayId,
+    enabled: state.enabled,
+    mode: state.mode,
+    config: effective,
+    mediaUrl: media.url,
+    mediaError: media.error,
+    paused: Boolean(entry?.pausedByFullscreen),
+    syncEpoch: duplicateSyncEpoch,
+    dynamicElementEnabled: state.dynamicElementEnabled,
+    latitude: state.latitude,
+    longitude: state.longitude,
+    display: descriptor,
   }
 }
 
-function broadcastState() {
-  const payload = getWallpaperState()
-  sendToWallpaper('wallpaper:configChanged', payload)
-  // The Dynamic Island's Wallpaper tile only acts as a control panel subscriber.
+export function getDisplayWallpaperPayload(displayId: string): DisplayWallpaperPayload {
+  const descriptors = getConnectedDescriptors()
+  const state = getPersistedState(descriptors)
+  const descriptor = descriptors.find((d) => d.id === displayId) ?? null
+  return buildDisplayPayload(state, descriptor, displayId)
+}
+
+export function getWallpaperState(): WallpaperSystemState {
+  const descriptors = getConnectedDescriptors()
+  const state = getPersistedState(descriptors)
+  const connectedIds = new Set(descriptors.map((d) => d.id))
+  const sharedMedia = lookupMedia(state.shared)
+
+  const displays: ResolvedDisplayWallpaperState[] = descriptors.map((descriptor) => {
+    const assigned = state.monitors[descriptor.id]
+      ? sanitizeMonitorConfig(state.monitors[descriptor.id])
+      : createDefaultMonitorConfig()
+    const effective = resolveEffectiveMonitorConfig(state, descriptor.id)
+    const media = lookupMedia(effective)
+    const entry = monitorWindows.get(descriptor.id)
+
+    let status: WallpaperRuntimeStatus = 'idle'
+    let error: string | null = null
+
+    if (state.enabled) {
+      if (media.error) {
+        status = 'error'
+        error = media.error
+      } else if (entry?.mediaError) {
+        status = 'error'
+        error = entry.mediaError
+      } else if (entry?.attachError) {
+        status = entry.status === 'error' ? 'error' : 'degraded'
+        error = entry.attachError
+      } else if (entry) {
+        status = entry.status
+      } else {
+        status = 'starting'
+      }
+    }
+
+    return {
+      display: descriptor,
+      assignedConfig: assigned,
+      effectiveConfig: effective,
+      mediaUrl: media.url,
+      status,
+      attachMode: entry?.attachMode ?? null,
+      error,
+      pausedByFullscreen: Boolean(entry?.pausedByFullscreen),
+      syncEpoch: duplicateSyncEpoch,
+    }
+  })
+
+  const offlineMonitors = Object.entries(state.monitors)
+    .filter(([id]) => !connectedIds.has(id))
+    .map(([id, cfg]) => {
+      const known = state.lastKnownDisplays.find((d) => d.id === id)
+      const scalePct = known ? Math.round(known.scaleFactor * 100) : 100
+      const resLabel = known
+        ? scalePct !== 100
+          ? `${known.physicalBounds.width}×${known.physicalBounds.height} (${scalePct}%)`
+          : `${known.physicalBounds.width}×${known.physicalBounds.height}`
+        : 'Offline'
+      return {
+        id,
+        label: known?.label ?? `Monitor ${id}`,
+        resolutionLabel: resLabel,
+        config: sanitizeMonitorConfig(cfg),
+      }
+    })
+
+  // Aggregate status for compact UI badges.
+  let overallStatus: WallpaperRuntimeStatus = 'idle'
+  let overallError: string | null = null
+  if (state.enabled) {
+    const errored = displays.find((d) => d.status === 'error')
+    const degraded = displays.find((d) => d.status === 'degraded')
+    const starting = displays.find((d) => d.status === 'starting')
+    if (errored) {
+      overallStatus = 'error'
+      overallError = errored.error
+    } else if (degraded) {
+      overallStatus = 'degraded'
+      overallError = degraded.error
+    } else if (starting) {
+      overallStatus = 'starting'
+    } else {
+      overallStatus = 'active'
+    }
+  }
+
+  return {
+    enabled: state.enabled,
+    mode: state.mode,
+    shared: state.shared,
+    sharedMediaUrl: sharedMedia.url,
+    sharedMediaError: sharedMedia.error,
+    displays,
+    offlineMonitors,
+    dynamicElementEnabled: state.dynamicElementEnabled,
+    latitude: state.latitude,
+    longitude: state.longitude,
+    status: overallStatus,
+    error: overallError,
+    syncEpoch: duplicateSyncEpoch,
+  }
+}
+
+function sendDisplayUpdate(displayId: string, state: WallpaperStoreState, descriptor: DisplayDescriptor) {
+  const entry = monitorWindows.get(displayId)
+  if (!entry || entry.win.isDestroyed()) return
+  const payload = buildDisplayPayload(state, descriptor, displayId)
+  entry.win.webContents.send('wallpaper:displayState', payload)
+}
+
+function broadcastState(targetDisplayIds?: string[]) {
+  const descriptors = getConnectedDescriptors()
+  const state = getPersistedState(descriptors)
+  const targetSet = targetDisplayIds ? new Set(targetDisplayIds) : null
+
+  for (const descriptor of descriptors) {
+    if (targetSet && !targetSet.has(descriptor.id)) continue
+    sendDisplayUpdate(descriptor.id, state, descriptor)
+  }
+
+  const systemState = getWallpaperState()
   for (const [, win] of notchWindows()) {
-    if (!win.isDestroyed()) win.webContents.send('wallpaper:configChanged', payload)
+    if (!win.isDestroyed()) {
+      win.webContents.send('wallpaper:configChanged', systemState)
+    }
   }
 }
 
-function applyAttachOutcome(win: BrowserWindow, op: 'attach' | 'reposition', outcome: AttachOutcome) {
-  logAttachOutcome(op, outcome)
+function applyAttachOutcome(
+  entry: MonitorWindowEntry,
+  op: 'attach' | 'reposition',
+  outcome: AttachOutcome,
+) {
+  logAttachOutcome(entry.descriptor, op, outcome)
 
-  if (win.isDestroyed() || !enabled || win !== wallpaperWin) return
+  if (entry.win.isDestroyed() || !enabled || monitorWindows.get(entry.displayId) !== entry) return
 
   if (isAttachSuccess(outcome.status)) {
-    isAttached = true
-    runtimeAttachMode = outcome.status
-    runtimeAttachError = null
-    runtimeStatus = runtimeMediaError ? 'error' : 'active'
-    broadcastState()
+    entry.isAttached = true
+    entry.attachMode = outcome.status
+    entry.attachError = null
+    entry.status = entry.mediaError ? 'error' : 'active'
+    broadcastState([entry.displayId])
     return
   }
 
-  isAttached = false
-  runtimeAttachMode = null
-  runtimeAttachError =
+  entry.isAttached = false
+  entry.attachMode = null
+  entry.attachError =
     outcome.detail ?? `Could not attach wallpaper behind desktop icons (${outcome.status})`
-  runtimeStatus = 'degraded'
-  console.warn(`[wallpaper] desktop ${op} failed (${outcome.status}): ${runtimeAttachError}`)
-  win.setAlwaysOnTop(false)
-  broadcastState()
+  entry.status = 'degraded'
+  console.warn(
+    `[wallpaper] display ${entry.displayId} desktop ${op} failed (${outcome.status}): ${entry.attachError}`,
+  )
+  entry.win.setAlwaysOnTop(false)
+  broadcastState([entry.displayId])
 }
 
-function enqueueDesktopOp(task: () => Promise<void>) {
-  pendingSyncOp = pendingSyncOp.then(task).catch((error) => {
-    console.error('[wallpaper] desktop sync operation failed:', error)
-  })
-}
-
-async function attachSingleWindow(win: BrowserWindow, geometry: VirtualDesktopGeometry) {
-  if (win.isDestroyed() || !enabled || win !== wallpaperWin) return
-  logGeometry('initial-attach', geometry)
-  const outcome = await attachBehindIcons(win, geometry.physicalBounds)
-  applyAttachOutcome(win, 'attach', outcome)
-  if (!win.isDestroyed() && win === wallpaperWin) {
-    lastDipBounds = geometry.dipBounds
-    lastPhysicalBounds = geometry.physicalBounds
-    sendToWallpaper('wallpaper:displayBoundsChanged', geometry)
+async function attachMonitorWindow(entry: MonitorWindowEntry) {
+  if (entry.win.isDestroyed() || !enabled || monitorWindows.get(entry.displayId) !== entry) return
+  const outcome = await attachBehindIcons(entry.win, entry.descriptor.physicalBounds)
+  applyAttachOutcome(entry, 'attach', outcome)
+  if (!entry.win.isDestroyed() && monitorWindows.get(entry.displayId) === entry) {
+    entry.lastDipBounds = { ...entry.descriptor.dipBounds }
+    entry.lastPhysicalBounds = { ...entry.descriptor.physicalBounds }
+    entry.win.webContents.send('wallpaper:displayBoundsChanged', entry.descriptor)
   }
 }
 
-async function syncExistingWindowBounds(win: BrowserWindow, geometry: VirtualDesktopGeometry) {
-  if (win.isDestroyed() || !enabled || win !== wallpaperWin) return
+async function repositionMonitorWindow(entry: MonitorWindowEntry, nextDescriptor: DisplayDescriptor) {
+  if (entry.win.isDestroyed() || !enabled || monitorWindows.get(entry.displayId) !== entry) return
 
-  const dipChanged = !lastDipBounds || !rectsEqual(lastDipBounds, geometry.dipBounds)
-  const physicalChanged = !lastPhysicalBounds || !rectsEqual(lastPhysicalBounds, geometry.physicalBounds)
-  if (!dipChanged && !physicalChanged && isAttached) return
+  const dipChanged = !rectsEqual(entry.lastDipBounds, nextDescriptor.dipBounds)
+  const physicalChanged = !rectsEqual(entry.lastPhysicalBounds, nextDescriptor.physicalBounds)
+  entry.descriptor = nextDescriptor
 
-  logGeometry('display-metrics-update', geometry)
+  if (!dipChanged && !physicalChanged && entry.isAttached) return
 
-  // Only call Electron setBounds when not yet reparented under Win32 Progman/WorkerW;
-  // once WS_CHILD is set, Win32 Reposition applies exact parent-relative coordinates.
-  if (!isAttached || process.platform !== 'win32') {
+  // When already reparented into Win32 Progman/WorkerW, Win32 Reposition is the single source of truth.
+  if (!entry.isAttached || process.platform !== 'win32') {
     try {
-      win.setBounds(geometry.dipBounds, false)
+      entry.win.setBounds(nextDescriptor.dipBounds, false)
     } catch (error) {
-      console.warn('[wallpaper] setBounds warning:', error)
+      console.warn(`[wallpaper] display ${entry.displayId} setBounds warning:`, error)
     }
   }
 
-  if (isAttached) {
-    const repositioned = await repositionAttachedWallpaper(win, geometry.physicalBounds)
+  if (entry.isAttached) {
+    const repositioned = await repositionAttachedWallpaper(entry.win, nextDescriptor.physicalBounds)
     if (repositioned.status === 'not-attached') {
-      // Explorer may have restarted and cleared our parent; attach once to recover.
-      console.warn('[wallpaper] window detached from desktop host; re-attaching once')
-      const reattached = await attachBehindIcons(win, geometry.physicalBounds)
-      applyAttachOutcome(win, 'attach', reattached)
+      console.warn(`[wallpaper] display ${entry.displayId} detached from desktop host; re-attaching once`)
+      const reattached = await attachBehindIcons(entry.win, nextDescriptor.physicalBounds)
+      applyAttachOutcome(entry, 'attach', reattached)
     } else {
-      applyAttachOutcome(win, 'reposition', repositioned)
+      applyAttachOutcome(entry, 'reposition', repositioned)
     }
   } else {
-    const attached = await attachBehindIcons(win, geometry.physicalBounds)
-    applyAttachOutcome(win, 'attach', attached)
+    const attached = await attachBehindIcons(entry.win, nextDescriptor.physicalBounds)
+    applyAttachOutcome(entry, 'attach', attached)
   }
 
-  if (!win.isDestroyed() && win === wallpaperWin) {
-    lastDipBounds = geometry.dipBounds
-    lastPhysicalBounds = geometry.physicalBounds
-    sendToWallpaper('wallpaper:displayBoundsChanged', geometry)
+  if (!entry.win.isDestroyed() && monitorWindows.get(entry.displayId) === entry) {
+    entry.lastDipBounds = { ...nextDescriptor.dipBounds }
+    entry.lastPhysicalBounds = { ...nextDescriptor.physicalBounds }
+    entry.win.webContents.send('wallpaper:displayBoundsChanged', nextDescriptor)
   }
 }
 
-function createVirtualDesktopWallpaperWindow(geometry: VirtualDesktopGeometry): BrowserWindow {
-  const { x, y, width, height } = geometry.dipBounds
+function createMonitorWallpaperWindow(descriptor: DisplayDescriptor): MonitorWindowEntry {
+  const { x, y, width, height } = descriptor.dipBounds
 
   const win = new BrowserWindow({
     x,
     y,
     width: Math.max(1, width),
     height: Math.max(1, height),
-    title: 'DeskNotchWallpaper',
+    title: `DeskNotchWallpaper-${descriptor.id}`,
     frame: false,
-    // Keep resizable=true so Windows WM_GETMINMAXINFO never clamps a
-    // multi-monitor window to the primary monitor's resolution. User input
-    // cannot resize it because frame=false, mouse events are ignored, and
-    // Win32 strips WS_THICKFRAME on attachment.
+    // Keep resizable=true so Windows never clamps bounds on high-DPI or portrait displays.
     resizable: true,
     movable: false,
     minimizable: false,
@@ -265,111 +475,158 @@ function createVirtualDesktopWallpaperWindow(geometry: VirtualDesktopGeometry): 
     },
   })
 
-  // Remove any OS max-size constraint so multi-monitor spanning never clamps.
   win.setMaximumSize(0, 0)
-
-  // Let clicks, right-click menus, and desktop icon drags pass straight through.
+  // Pass mouse clicks, right-click menus, and desktop icon selection straight through.
   win.setIgnoreMouseEvents(true)
 
+  const entry: MonitorWindowEntry = {
+    displayId: descriptor.id,
+    descriptor,
+    win,
+    isAttached: false,
+    attachMode: null,
+    attachError: null,
+    mediaError: null,
+    status: 'starting',
+    pausedByFullscreen: false,
+    lastDipBounds: { ...descriptor.dipBounds },
+    lastPhysicalBounds: { ...descriptor.physicalBounds },
+  }
+
+  const query = `displayId=${encodeURIComponent(descriptor.id)}`
   const targetUrl = isProd
-    ? 'app://./wallpaper/'
-    : `http://localhost:${process.argv[2]}/wallpaper`
+    ? `app://./wallpaper/?${query}`
+    : `http://localhost:${process.argv[2]}/wallpaper?${query}`
 
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    if (errorCode === -3) return // benign aborted navigation
-    console.error(`[wallpaper] did-fail-load (${errorCode}) ${validatedURL}: ${errorDescription}`)
-    runtimeAttachError = `Wallpaper view failed to load: ${errorDescription}`
-    runtimeStatus = 'error'
-    broadcastState()
+    if (errorCode === -3) return
+    console.error(`[wallpaper] display ${descriptor.id} did-fail-load (${errorCode}) ${validatedURL}: ${errorDescription}`)
+    entry.attachError = `Wallpaper view failed to load: ${errorDescription}`
+    entry.status = 'error'
+    broadcastState([descriptor.id])
   })
 
   win.webContents.on('render-process-gone', (_event, details) => {
-    console.error('[wallpaper] renderer crashed:', details.reason)
-    runtimeAttachError = `Wallpaper renderer stopped (${details.reason})`
-    runtimeStatus = 'error'
-    isAttached = false
-    broadcastState()
+    console.error(`[wallpaper] display ${descriptor.id} renderer crashed:`, details.reason)
+    entry.attachError = `Wallpaper renderer stopped (${details.reason})`
+    entry.status = 'error'
+    entry.isAttached = false
+    broadcastState([descriptor.id])
   })
 
   win.once('ready-to-show', () => {
-    if (win.isDestroyed() || !enabled || win !== wallpaperWin) return
+    if (win.isDestroyed() || !enabled || monitorWindows.get(descriptor.id) !== entry) return
     win.showInactive()
-    const latestGeometry = getCurrentVirtualDesktop()
-    enqueueDesktopOp(() => attachSingleWindow(win, latestGeometry))
+    enqueueDesktopOp(() => attachMonitorWindow(entry))
   })
 
   win.on('closed', () => {
-    if (wallpaperWin === win) {
-      wallpaperWin = null
-      isAttached = false
-      lastDipBounds = null
-      lastPhysicalBounds = null
+    if (monitorWindows.get(descriptor.id) === entry) {
+      monitorWindows.delete(descriptor.id)
     }
   })
 
   void win.loadURL(targetUrl).catch((error: unknown) => {
-    console.error('[wallpaper] loadURL failed:', error)
-    runtimeAttachError = `Could not load wallpaper page: ${error instanceof Error ? error.message : String(error)}`
-    runtimeStatus = 'error'
-    broadcastState()
+    console.error(`[wallpaper] display ${descriptor.id} loadURL failed:`, error)
+    entry.attachError = `Could not load wallpaper page: ${error instanceof Error ? error.message : String(error)}`
+    entry.status = 'error'
+    broadcastState([descriptor.id])
   })
 
-  return win
+  return entry
 }
 
-function syncWallpaperWindowNow() {
-  if (!enabled) return
-  const geometry = getCurrentVirtualDesktop()
-  if (geometry.dipBounds.width <= 0 || geometry.dipBounds.height <= 0) return
+async function syncDisplayWindowsNow() {
+  const descriptors = getConnectedDescriptors()
+  const currentState = getPersistedState(descriptors)
+  const reconciled = reconcileDisplayAssignments(currentState, descriptors)
+  const state = reconciled.state
+  if (reconciled.changed) {
+    persistState(state)
+  }
 
-  if (!wallpaperWin || wallpaperWin.isDestroyed()) {
-    isAttached = false
-    lastDipBounds = null
-    lastPhysicalBounds = null
-    wallpaperWin = createVirtualDesktopWallpaperWindow(geometry)
+  await resolveAllReferencedMedia(state, descriptors)
+
+  if (!enabled) {
+    broadcastState()
     return
   }
 
-  const targetWin = wallpaperWin
-  enqueueDesktopOp(() => syncExistingWindowBounds(targetWin, geometry))
+  const connectedIds = new Set(descriptors.map((d) => d.id))
+
+  // 1. Destroy orphaned windows for disconnected displays (preserving their persisted config!).
+  for (const [displayId, entry] of Array.from(monitorWindows.entries())) {
+    if (!connectedIds.has(displayId)) {
+      console.info(`[wallpaper] display ${displayId} disconnected; closing orphaned wallpaper window`)
+      monitorWindows.delete(displayId)
+      if (!entry.win.isDestroyed()) {
+        entry.win.destroy()
+      }
+    }
+  }
+
+  // 2. Create windows for new displays and reposition existing ones whose bounds/DPI changed.
+  for (const descriptor of descriptors) {
+    const existing = monitorWindows.get(descriptor.id)
+    if (!existing || existing.win.isDestroyed()) {
+      console.info(`[wallpaper] creating independent wallpaper window for display ${descriptor.id} (${descriptor.label})`, {
+        dipBounds: descriptor.dipBounds,
+        physicalBounds: descriptor.physicalBounds,
+        scaleFactor: descriptor.scaleFactor,
+        rotation: descriptor.rotation,
+      })
+      const created = createMonitorWallpaperWindow(descriptor)
+      monitorWindows.set(descriptor.id, created)
+    } else {
+      enqueueDesktopOp(() => repositionMonitorWindow(existing, descriptor))
+    }
+  }
+
+  broadcastState()
 }
 
-function scheduleWallpaperSync() {
-  if (!enabled) return
+function scheduleDisplaySync() {
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer)
   syncDebounceTimer = setTimeout(() => {
     syncDebounceTimer = null
-    syncWallpaperWindowNow()
+    void syncDisplayWindowsNow()
   }, 180)
+}
+
+function bindScreenListenersOnce() {
+  if (screenListenersBound) return
+  screenListenersBound = true
+  screen.on('display-added', scheduleDisplaySync)
+  screen.on('display-removed', scheduleDisplaySync)
+  screen.on('display-metrics-changed', scheduleDisplaySync)
 }
 
 export function startWallpaper() {
   if (enabled) return
   enabled = true
-  runtimeStatus = 'starting'
-  runtimeAttachError = null
-  broadcastState()
-  syncWallpaperWindowNow()
+  duplicateSyncEpoch = Date.now()
+  bindScreenListenersOnce()
 
-  screen.on('display-added', scheduleWallpaperSync)
-  screen.on('display-removed', scheduleWallpaperSync)
-  screen.on('display-metrics-changed', scheduleWallpaperSync)
+  void syncDisplayWindowsNow()
 
   startFullscreenWatch()
-  unsubscribeFullscreen = onFullscreenChange((state) => {
-    if (!wallpaperWin || wallpaperWin.isDestroyed()) return
-    // Always pause when the workstation is locked.
-    if (state.isLocked) {
-      sendToWallpaper('wallpaper:pause', { reason: 'locked' })
-      return
+  unsubscribeFullscreen = onFullscreenChange((fsState) => {
+    const descriptors = getConnectedDescriptors()
+    const persisted = getPersistedState(descriptors)
+
+    for (const [displayId, entry] of monitorWindows.entries()) {
+      if (entry.win.isDestroyed()) continue
+
+      const shouldPause =
+        fsState.isLocked ||
+        (fsState.isFullscreen && monitorRectOverlapsDisplay(fsState.monitor, entry.descriptor))
+
+      if (entry.pausedByFullscreen !== shouldPause) {
+        entry.pausedByFullscreen = shouldPause
+        const descriptor = descriptors.find((d) => d.id === displayId) ?? entry.descriptor
+        sendDisplayUpdate(displayId, persisted, descriptor)
+      }
     }
-    // On multi-monitor setups, a fullscreen app on one display still leaves the
-    // other monitor's desktop visible — only pause for fullscreen on single-display setups.
-    const displays = screen.getAllDisplays()
-    const shouldPauseForFullscreen = state.isFullscreen && displays.length <= 1
-    sendToWallpaper(shouldPauseForFullscreen ? 'wallpaper:pause' : 'wallpaper:resume', {
-      reason: 'fullscreen',
-    })
   })
 }
 
@@ -381,57 +638,231 @@ export function stopWallpaper() {
 
   if (!enabled) {
     stopMediaServer()
+    resolvedMediaCache.clear()
     return
   }
+
   enabled = false
-  isAttached = false
-  lastDipBounds = null
-  lastPhysicalBounds = null
-  runtimeStatus = 'idle'
-  runtimeAttachMode = null
-  runtimeAttachError = null
-  runtimeMediaError = null
-
-  screen.removeListener('display-added', scheduleWallpaperSync)
-  screen.removeListener('display-removed', scheduleWallpaperSync)
-  screen.removeListener('display-metrics-changed', scheduleWallpaperSync)
-
   unsubscribeFullscreen?.()
   unsubscribeFullscreen = null
   // Re-evaluate shared fullscreen watcher instead of killing it so Dynamic Island keeps working.
   checkAndApplyFullscreenState()
 
-  if (wallpaperWin && !wallpaperWin.isDestroyed()) {
-    wallpaperWin.destroy()
+  for (const entry of monitorWindows.values()) {
+    if (!entry.win.isDestroyed()) {
+      entry.win.destroy()
+    }
   }
-  wallpaperWin = null
+  monitorWindows.clear()
   stopMediaServer()
-  runtimeMediaUrl = null
+  resolvedMediaCache.clear()
   broadcastState()
 }
 
-async function prepareActiveMedia(state: WallpaperStoreState) {
-  const sourceType = (state.config?.activeSource as { type?: string } | undefined)?.type
-  const needsFile = Boolean(state.activeFilePath) && (sourceType === 'video' || sourceType === 'image')
-  if (!needsFile) {
-    runtimeMediaUrl = null
-    runtimeMediaError = null
-    await setActiveMediaFile(null)
-    return
+export async function setWallpaperEnabled(nextEnabled: boolean): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+  const next: WallpaperStoreState = { ...current, enabled: nextEnabled }
+  persistState(next)
+
+  if (nextEnabled) {
+    await resolveAllReferencedMedia(next, descriptors)
+    if (!enabled) startWallpaper()
+    else broadcastState()
+  } else {
+    stopWallpaper()
   }
-  const media = await setActiveMediaFile(state.activeFilePath)
-  runtimeMediaUrl = media.url
-  runtimeMediaError = media.error
+
+  return getWallpaperState()
 }
 
-/** Pushes a config patch to the wallpaper engine and persists it independently. */
-export async function setWallpaperConfig(patch: Record<string, unknown>): Promise<WallpaperStatePayload> {
-  const store = readStore()
-  const current = store.wallpaper ?? { ...DEFAULT_PERSISTED }
-  const next: WallpaperStoreState = { ...current, ...patch } as WallpaperStoreState
-  writeStore({ ...store, wallpaper: next })
+export async function setWallpaperMode(mode: WallpaperPlaybackMode): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+  const modeChanged = current.mode !== mode
+  const next: WallpaperStoreState = { ...current, mode }
 
-  await prepareActiveMedia(next)
+  // When switching to Duplicate mode with no shared media yet, seed shared from primary monitor if it has media.
+  if (mode === 'duplicate' && next.shared.sourceType === 'none') {
+    const primary = descriptors.find((d) => d.isPrimary) ?? descriptors[0]
+    const primaryCfg = primary ? next.monitors[primary.id] : null
+    if (primaryCfg && primaryCfg.sourceType !== 'none') {
+      next.shared = sanitizeMonitorConfig(primaryCfg)
+    }
+  }
+
+  if (mode === 'duplicate' && modeChanged) {
+    duplicateSyncEpoch = Date.now()
+  }
+
+  persistState(next)
+  await resolveAllReferencedMedia(next, descriptors)
+  if (next.enabled && !enabled) startWallpaper()
+  else broadcastState()
+  return getWallpaperState()
+}
+
+export async function setMonitorWallpaperConfig(
+  displayId: string,
+  patch: Partial<MonitorWallpaperConfig>,
+): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+  const existing = current.monitors[displayId] ?? createDefaultMonitorConfig()
+  const updated = sanitizeMonitorConfig({ ...existing, ...patch }, existing)
+
+  const entry = monitorWindows.get(displayId)
+  if (entry && patch.filePath !== undefined && patch.filePath !== existing.filePath) {
+    entry.mediaError = null
+  }
+
+  const next: WallpaperStoreState = {
+    ...current,
+    monitors: {
+      ...current.monitors,
+      [displayId]: updated,
+    },
+  }
+
+  persistState(next)
+  await resolveAllReferencedMedia(next, descriptors)
+  if (next.enabled && !enabled) startWallpaper()
+  else broadcastState([displayId])
+  return getWallpaperState()
+}
+
+export async function setSharedWallpaperConfig(
+  patch: Partial<MonitorWallpaperConfig>,
+): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+  const updated = sanitizeMonitorConfig({ ...current.shared, ...patch }, current.shared)
+
+  if (
+    patch.filePath !== undefined &&
+    patch.filePath !== current.shared.filePath
+  ) {
+    duplicateSyncEpoch = Date.now()
+    for (const entry of monitorWindows.values()) {
+      entry.mediaError = null
+    }
+  }
+
+  const next: WallpaperStoreState = {
+    ...current,
+    shared: updated,
+  }
+
+  persistState(next)
+  await resolveAllReferencedMedia(next, descriptors)
+  if (next.enabled && !enabled) startWallpaper()
+  else broadcastState()
+  return getWallpaperState()
+}
+
+export async function controlMonitorWallpaper(
+  displayId: string,
+  action: MonitorControlAction,
+): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+
+  if (current.mode === 'duplicate') {
+    const shared = current.shared
+    if (action === 'clear') {
+      return setSharedWallpaperConfig({ sourceType: 'none', filePath: null, sceneId: null })
+    }
+    if (action === 'restart') {
+      duplicateSyncEpoch = Date.now()
+      return setSharedWallpaperConfig({
+        isPlaying: true,
+        restartNonce: (shared.restartNonce ?? 0) + 1,
+      })
+    }
+    const nextPlaying = action === 'play' ? true : action === 'pause' ? false : !shared.isPlaying
+    return setSharedWallpaperConfig({ isPlaying: nextPlaying })
+  }
+
+  const existing = current.monitors[displayId] ?? createDefaultMonitorConfig()
+  if (action === 'clear') {
+    return setMonitorWallpaperConfig(displayId, { sourceType: 'none', filePath: null, sceneId: null })
+  }
+  if (action === 'restart') {
+    return setMonitorWallpaperConfig(displayId, {
+      isPlaying: true,
+      restartNonce: (existing.restartNonce ?? 0) + 1,
+    })
+  }
+  const nextPlaying = action === 'play' ? true : action === 'pause' ? false : !existing.isPlaying
+  return setMonitorWallpaperConfig(displayId, { isPlaying: nextPlaying })
+}
+
+export async function controlAllWallpapers(
+  action: AllMonitorControlAction,
+): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+
+  if (current.mode === 'duplicate') {
+    if (action === 'restart') {
+      duplicateSyncEpoch = Date.now()
+      return setSharedWallpaperConfig({
+        isPlaying: true,
+        restartNonce: (current.shared.restartNonce ?? 0) + 1,
+      })
+    }
+    return setSharedWallpaperConfig({ isPlaying: action === 'play' })
+  }
+
+  const nextMonitors: Record<string, MonitorWallpaperConfig> = { ...current.monitors }
+  for (const descriptor of descriptors) {
+    const existing = nextMonitors[descriptor.id] ?? createDefaultMonitorConfig()
+    if (action === 'restart') {
+      nextMonitors[descriptor.id] = {
+        ...existing,
+        isPlaying: true,
+        restartNonce: (existing.restartNonce ?? 0) + 1,
+      }
+    } else {
+      nextMonitors[descriptor.id] = {
+        ...existing,
+        isPlaying: action === 'play',
+      }
+    }
+  }
+
+  const next: WallpaperStoreState = { ...current, monitors: nextMonitors }
+  persistState(next)
+  broadcastState()
+  return getWallpaperState()
+}
+
+/** Backwards-compatible patch handler (supports global tint settings & legacy enabled/config toggles). */
+export async function setWallpaperConfig(patch: Record<string, unknown>): Promise<WallpaperSystemState> {
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+
+  const next: WallpaperStoreState = {
+    ...current,
+    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+    mode:
+      patch.mode === 'duplicate' || patch.mode === 'independent' ? patch.mode : current.mode,
+    dynamicElementEnabled:
+      typeof patch.dynamicElementEnabled === 'boolean'
+        ? patch.dynamicElementEnabled
+        : current.dynamicElementEnabled,
+    latitude:
+      patch.latitude === null || typeof patch.latitude === 'number'
+        ? (patch.latitude as number | null)
+        : current.latitude,
+    longitude:
+      patch.longitude === null || typeof patch.longitude === 'number'
+        ? (patch.longitude as number | null)
+        : current.longitude,
+  }
+
+  persistState(next)
+  await resolveAllReferencedMedia(next, descriptors)
 
   if (typeof patch.enabled === 'boolean') {
     if (patch.enabled) {
@@ -449,26 +880,43 @@ export async function setWallpaperConfig(patch: Record<string, unknown>): Promis
   return getWallpaperState()
 }
 
-/** Called from the wallpaper renderer whenever a local video/image loads or fails. */
-export function reportWallpaperMediaStatus(ok: boolean, error?: string | null) {
-  if (ok) {
-    runtimeMediaError = null
-    if (enabled && !runtimeAttachError && runtimeAttachMode) {
-      runtimeStatus = 'active'
+export function reportWallpaperMediaStatus(
+  displayId: string | null,
+  ok: boolean,
+  error?: string | null,
+) {
+  const targets =
+    displayId && monitorWindows.has(displayId)
+      ? [monitorWindows.get(displayId)!]
+      : Array.from(monitorWindows.values())
+
+  for (const entry of targets) {
+    if (ok) {
+      entry.mediaError = null
+      if (enabled && !entry.attachError && entry.attachMode) {
+        entry.status = 'active'
+      }
+    } else {
+      entry.mediaError = error || 'Failed to render selected wallpaper media'
+      entry.status = 'error'
     }
-  } else {
-    runtimeMediaError = error || 'Failed to render selected wallpaper media'
-    runtimeStatus = 'error'
   }
-  broadcastState()
+  broadcastState(displayId ? [displayId] : undefined)
 }
 
-/** Called once at app startup: resumes the wallpaper independently if left on. */
+/** Called once at app startup: reconciles displays, resolves media, and restores active wallpapers. */
 export async function initWallpaperFromStore() {
-  const state = getPersistedState()
-  if (state.activeFilePath) {
-    await prepareActiveMedia(state)
+  bindScreenListenersOnce()
+  const descriptors = getConnectedDescriptors()
+  const current = getPersistedState(descriptors)
+  const reconciled = reconcileDisplayAssignments(current, descriptors)
+  const state = reconciled.state
+  if (reconciled.changed) {
+    persistState(state)
   }
+
+  await resolveAllReferencedMedia(state, descriptors)
+
   if (state.enabled) {
     startWallpaper()
   } else {

@@ -149,3 +149,100 @@ declare global {
     electronAPI?: KazeElectronAPI;
   }
 }
+
+export type WallpaperPlaybackMode = 'independent' | 'duplicate';
+export type WallpaperScaleMode = 'cover' | 'contain' | 'fill';
+export type WallpaperPositionMode = 'center' | 'top' | 'bottom' | 'left' | 'right';
+export type WallpaperRenderStyle = 'native' | 'ascii';
+export type WallpaperRuntimeStatus = 'idle' | 'starting' | 'active' | 'degraded' | 'error';
+
+export interface DisplayRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DisplayDescriptor {
+  id: string;
+  stableKey: string;
+  index: number;
+  label: string;
+  resolutionLabel: string;
+  dipBounds: DisplayRect;
+  physicalBounds: DisplayRect;
+  scaleFactor: number;
+  rotation: number;
+  aspectRatio: number;
+  isPrimary: boolean;
+  internal: boolean;
+}
+
+export interface MonitorWallpaperConfig {
+  sourceType: 'none' | 'video' | 'image' | 'scene';
+  filePath: string | null;
+  sceneId: string | null;
+  renderStyle: WallpaperRenderStyle;
+  isPlaying: boolean;
+  loop: boolean;
+  muted: boolean;
+  volume: number;
+  playbackRate: number;
+  scaleMode: WallpaperScaleMode;
+  position: WallpaperPositionMode;
+  duplicateScaleMode?: WallpaperScaleMode | null;
+  duplicatePosition?: WallpaperPositionMode | null;
+  asciiConfig?: Partial<WallpaperConfig> | null;
+  restartNonce?: number;
+}
+
+export interface ResolvedDisplayWallpaperState {
+  display: DisplayDescriptor;
+  assignedConfig: MonitorWallpaperConfig;
+  effectiveConfig: MonitorWallpaperConfig;
+  mediaUrl: string | null;
+  status: WallpaperRuntimeStatus;
+  attachMode: 'raised-ok' | 'classic-ok' | null;
+  error: string | null;
+  pausedByFullscreen: boolean;
+  syncEpoch: number;
+}
+
+export interface OfflineMonitorRecord {
+  id: string;
+  label: string;
+  resolutionLabel: string;
+  config: MonitorWallpaperConfig;
+}
+
+export interface WallpaperSystemState {
+  enabled: boolean;
+  mode: WallpaperPlaybackMode;
+  shared: MonitorWallpaperConfig;
+  sharedMediaUrl: string | null;
+  sharedMediaError: string | null;
+  displays: ResolvedDisplayWallpaperState[];
+  offlineMonitors: OfflineMonitorRecord[];
+  dynamicElementEnabled: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  status: WallpaperRuntimeStatus;
+  error: string | null;
+  syncEpoch: number;
+}
+
+export interface DisplayWallpaperPayload {
+  displayId: string;
+  enabled: boolean;
+  mode: WallpaperPlaybackMode;
+  config: MonitorWallpaperConfig;
+  mediaUrl: string | null;
+  mediaError: string | null;
+  paused: boolean;
+  syncEpoch: number;
+  dynamicElementEnabled: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  display: DisplayDescriptor | null;
+}
+

@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import type { WallpaperConfig } from '../types/wallpaper'
+import type {
+  BuiltInSceneId,
+  DisplayWallpaperPayload,
+  MonitorWallpaperConfig,
+  WallpaperConfig,
+  WallpaperPositionMode,
+} from '../types/wallpaper'
 import type { WallpaperCanvasHandle } from '../components/wallpaper/WallpaperCanvas'
 import { applyTimeOfDay } from '../lib/timeOfDay'
 
-// The canvas touches the DOM/WebGL immediately on mount; SSR has neither, so
-// load it client-side only (standard Nextron/Next.js pattern for this).
 const WallpaperCanvas = dynamic(
   () => import('../components/wallpaper/WallpaperCanvas').then((m) => m.WallpaperCanvas),
   { ssr: false },
 )
 
-const DEFAULT_CONFIG: WallpaperConfig = {
+const DEFAULT_ASCII_CONFIG: WallpaperConfig = {
   activeSource: { type: 'scene', id: 'sakura-dusk' },
   charset: 'classic',
   performance: 'balanced',
@@ -32,15 +36,12 @@ const DEFAULT_CONFIG: WallpaperConfig = {
   videoPlaybackRate: 1,
 }
 
-interface WallpaperStoreState {
-  enabled: boolean
-  config: Partial<WallpaperConfig> | null
-  activeFilePath: string | null
-  mediaUrl?: string | null
-  dynamicElementEnabled: boolean
-  latitude: number | null
-  longitude: number | null
-  error?: string | null
+const OBJECT_POSITION_MAP: Record<WallpaperPositionMode, string> = {
+  center: 'center center',
+  top: 'center top',
+  bottom: 'center bottom',
+  left: 'left center',
+  right: 'right center',
 }
 
 const HIDDEN_MEDIA_STYLE: React.CSSProperties = {
@@ -53,40 +54,101 @@ const HIDDEN_MEDIA_STYLE: React.CSSProperties = {
   pointerEvents: 'none',
 }
 
+function getQueryDisplayId(): string {
+  if (typeof window === 'undefined') return 'primary'
+  const params = new URLSearchParams(window.location.search)
+  return params.get('displayId') || 'primary'
+}
+
+function buildAsciiConfig(
+  monitorConfig: MonitorWallpaperConfig,
+  isPlaying: boolean,
+): WallpaperConfig {
+  const activeSource: WallpaperConfig['activeSource'] =
+    monitorConfig.sourceType === 'video' && monitorConfig.filePath
+      ? { type: 'video', id: monitorConfig.filePath }
+      : monitorConfig.sourceType === 'image' && monitorConfig.filePath
+        ? { type: 'image', id: monitorConfig.filePath }
+        : { type: 'scene', id: (monitorConfig.sceneId as BuiltInSceneId) || 'sakura-dusk' }
+
+  return {
+    ...DEFAULT_ASCII_CONFIG,
+    ...(monitorConfig.asciiConfig ?? {}),
+    activeSource,
+    isPlaying,
+    videoMuted: monitorConfig.muted,
+    videoLoop: monitorConfig.loop,
+    videoPlaybackRate: monitorConfig.playbackRate || 1,
+  }
+}
+
 export default function WallpaperPage() {
-  const [state, setState] = useState<WallpaperStoreState | null>(null)
-  const [paused, setPaused] = useState(false)
-  const [renderConfig, setRenderConfig] = useState<WallpaperConfig>(DEFAULT_CONFIG)
-  // State-backed callback refs guarantee WallpaperCanvas re-receives the DOM
-  // node the moment <video> or <img> mounts or swaps media files.
+  const [displayId, setDisplayId] = useState<string>('primary')
+  const [payload, setPayload] = useState<DisplayWallpaperPayload | null>(null)
+  const [asciiConfig, setAsciiConfig] = useState<WallpaperConfig>(DEFAULT_ASCII_CONFIG)
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
   const [imageEl, setImageEl] = useState<HTMLImageElement | null>(null)
   const canvasRef = useRef<WallpaperCanvasHandle | null>(null)
+  const lastRestartNonceRef = useRef<number>(0)
+  const lastSyncedKeyRef = useRef<string>('')
 
-  const reportMedia = useCallback((ok: boolean, error?: string) => {
-    window.bridge?.send('wallpaper:reportMediaStatus', { ok, error: error ?? null })
+  useEffect(() => {
+    setDisplayId(getQueryDisplayId())
   }, [])
 
-  // Initial load + live updates from the Wallpaper tile in the notch.
+  const reportMedia = useCallback(
+    (ok: boolean, error?: string) => {
+      window.bridge?.send('wallpaper:reportMediaStatus', {
+        displayId,
+        ok,
+        error: error ?? null,
+      })
+    },
+    [displayId],
+  )
+
+  // Fetch initial per-display state and subscribe to updates for THIS display only.
   useEffect(() => {
+    if (typeof window === 'undefined') return
+    const targetDisplayId = getQueryDisplayId()
+    setDisplayId(targetDisplayId)
+
     if (!window.bridge) {
-      setState({
+      setPayload({
+        displayId: targetDisplayId,
         enabled: true,
-        config: DEFAULT_CONFIG,
-        activeFilePath: null,
+        mode: 'independent',
+        config: {
+          sourceType: 'scene',
+          filePath: null,
+          sceneId: 'sakura-dusk',
+          renderStyle: 'ascii',
+          isPlaying: true,
+          loop: true,
+          muted: true,
+          volume: 0.5,
+          playbackRate: 1,
+          scaleMode: 'cover',
+          position: 'center',
+          restartNonce: 0,
+        },
         mediaUrl: null,
+        mediaError: null,
+        paused: false,
+        syncEpoch: Date.now(),
         dynamicElementEnabled: false,
         latitude: null,
         longitude: null,
+        display: null,
       })
       return
     }
 
     let cancelled = false
     window.bridge
-      .invoke<WallpaperStoreState>('wallpaper:getState')
-      .then((s) => {
-        if (!cancelled && s) setState(s)
+      .invoke<DisplayWallpaperPayload>('wallpaper:getDisplayState', targetDisplayId)
+      .then((next) => {
+        if (!cancelled && next) setPayload(next)
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -94,11 +156,12 @@ export default function WallpaperPage() {
         }
       })
 
-    const offConfig = window.bridge.on<WallpaperStoreState>('wallpaper:configChanged', (s) => {
-      if (s) setState(s)
+    const offDisplayState = window.bridge.on<DisplayWallpaperPayload>('wallpaper:displayState', (next) => {
+      if (next && (!next.displayId || next.displayId === targetDisplayId)) {
+        setPayload(next)
+      }
     })
-    const offPause = window.bridge.on('wallpaper:pause', () => setPaused(true))
-    const offResume = window.bridge.on('wallpaper:resume', () => setPaused(false))
+
     let boundsRafId: number | null = null
     const offBounds = window.bridge.on('wallpaper:displayBoundsChanged', () => {
       canvasRef.current?.resize()
@@ -108,55 +171,142 @@ export default function WallpaperPage() {
         canvasRef.current?.resize()
       })
     })
+
     return () => {
       cancelled = true
       if (boundsRafId !== null) cancelAnimationFrame(boundsRafId)
-      offConfig()
-      offPause()
-      offResume()
+      offDisplayState()
       offBounds()
     }
   }, [reportMedia])
 
-  // Recompute the time-of-day override once a minute -- a wallpaper tint
-  // doesn't need to be more responsive than that, and it keeps this cheap.
+  const shouldUseAscii = useMemo(() => {
+    if (!payload) return false
+    const { sourceType, renderStyle } = payload.config
+    if (sourceType === 'scene') return true
+    if ((sourceType === 'video' || sourceType === 'image') && renderStyle === 'ascii') return true
+    return false
+  }, [payload])
+
+  const effectivePlaying = Boolean(payload?.enabled && payload.config.isPlaying && !payload.paused)
+
+  // Keep ASCII renderer config (and optional time-of-day tint) in sync without unnecessary work.
   useEffect(() => {
-    if (!state) return
-    const base: WallpaperConfig = { ...DEFAULT_CONFIG, ...state.config }
+    if (!payload || !shouldUseAscii) return
+    const base = buildAsciiConfig(payload.config, effectivePlaying)
 
     const recompute = () => {
-      if (state.dynamicElementEnabled && state.latitude != null && state.longitude != null) {
-        setRenderConfig(applyTimeOfDay(base, state.latitude, state.longitude))
+      if (payload.dynamicElementEnabled && payload.latitude != null && payload.longitude != null) {
+        setAsciiConfig(applyTimeOfDay(base, payload.latitude, payload.longitude))
       } else {
-        setRenderConfig(base)
+        setAsciiConfig(base)
       }
     }
     recompute()
     const timer = setInterval(recompute, 60_000)
     return () => clearInterval(timer)
-  }, [state])
+  }, [payload, shouldUseAscii, effectivePlaying])
 
-  // Keep video playback synchronized whenever the source, play state, or pause state changes.
+  // Apply independent playback properties (play/pause, mute, volume, speed, restart) IN PLACE
+  // without remounting or reloading the <video> element.
   useEffect(() => {
-    if (!videoEl) return
-    videoEl.muted = true
-    videoEl.playbackRate = renderConfig.videoPlaybackRate || 1
-    if (renderConfig.isPlaying && !paused) {
-      void videoEl.play().catch(() => {})
+    if (!videoEl || !payload) return
+
+    const cfg = payload.config
+    const clampedVolume = Math.max(0, Math.min(1, Number.isFinite(cfg.volume) ? cfg.volume : 0.5))
+    videoEl.muted = cfg.muted || clampedVolume === 0
+    videoEl.volume = clampedVolume
+    videoEl.loop = cfg.loop
+    videoEl.playbackRate = cfg.playbackRate || 1
+
+    const restartNonce = cfg.restartNonce ?? 0
+    if (restartNonce !== lastRestartNonceRef.current) {
+      lastRestartNonceRef.current = restartNonce
+      try {
+        videoEl.currentTime = 0
+      } catch {}
+    }
+
+    if (effectivePlaying) {
+      void videoEl.play().catch(() => {
+        // Fallback to muted autoplay if Chromium blocks unmuted autoplay before gesture.
+        if (!videoEl.muted) {
+          videoEl.muted = true
+          void videoEl.play().catch(() => {})
+        }
+      })
     } else {
       videoEl.pause()
     }
-  }, [videoEl, state?.mediaUrl, renderConfig.isPlaying, renderConfig.videoPlaybackRate, paused])
+  }, [
+    videoEl,
+    payload?.mediaUrl,
+    payload?.config.muted,
+    payload?.config.volume,
+    payload?.config.loop,
+    payload?.config.playbackRate,
+    payload?.config.restartNonce,
+    effectivePlaying,
+  ])
 
-  if (!state) return <div style={{ position: 'fixed', inset: 0, background: '#000' }} />
+  // Cleanly release Chromium video decoder buffers when this display window unmounts or swaps media.
+  useEffect(() => {
+    const currentVideo = videoEl
+    return () => {
+      if (!currentVideo) return
+      try {
+        currentVideo.pause()
+        currentVideo.removeAttribute('src')
+        currentVideo.load()
+      } catch {}
+    }
+  }, [videoEl])
 
-  const effectiveConfig: WallpaperConfig = {
-    ...renderConfig,
-    isPlaying: renderConfig.isPlaying && !paused,
+  // In Duplicate mode, align initial playback start time across independent monitor instances.
+  const handleLoadedMetadata = useCallback(
+    (event: React.SyntheticEvent<HTMLVideoElement>) => {
+      const video = event.currentTarget
+      if (!payload) return
+      const syncKey = `${payload.mode}:${payload.mediaUrl ?? ''}:${payload.syncEpoch}`
+      if (payload.mode === 'duplicate' && lastSyncedKeyRef.current !== syncKey) {
+        lastSyncedKeyRef.current = syncKey
+        const elapsedSec = Math.max(0, (Date.now() - payload.syncEpoch) / 1000)
+        if (Number.isFinite(video.duration) && video.duration > 0.5) {
+          const targetSec = elapsedSec < 4 ? elapsedSec % video.duration : 0
+          if (Math.abs(video.currentTime - targetSec) > 0.12) {
+            try {
+              video.currentTime = targetSec
+            } catch {}
+          }
+        }
+      }
+    },
+    [payload],
+  )
+
+  if (!payload || !payload.enabled || payload.config.sourceType === 'none') {
+    return <div style={{ position: 'fixed', inset: 0, background: '#000' }} />
   }
-  const mediaUrl = state.mediaUrl ?? null
-  const isVideo = Boolean(mediaUrl) && effectiveConfig.activeSource.type === 'video'
-  const isImage = Boolean(mediaUrl) && effectiveConfig.activeSource.type === 'image'
+
+  const { config, mediaUrl } = payload
+  const isVideo = Boolean(mediaUrl) && config.sourceType === 'video'
+  const isImage = Boolean(mediaUrl) && config.sourceType === 'image'
+  const objectPosition = OBJECT_POSITION_MAP[config.position] ?? 'center center'
+
+  const mediaStyle: React.CSSProperties = shouldUseAscii
+    ? HIDDEN_MEDIA_STYLE
+    : {
+        position: 'fixed',
+        inset: 0,
+        width: '100vw',
+        height: '100vh',
+        objectFit: config.scaleMode,
+        objectPosition,
+        display: 'block',
+        userSelect: 'none',
+        pointerEvents: 'none',
+        background: '#000',
+      }
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: '#000', overflow: 'hidden' }}>
@@ -167,27 +317,30 @@ export default function WallpaperPage() {
           src={mediaUrl}
           crossOrigin="anonymous"
           autoPlay
-          muted
-          loop={effectiveConfig.videoLoop}
+          muted={config.muted}
+          loop={config.loop}
           playsInline
           preload="auto"
-          style={HIDDEN_MEDIA_STYLE}
+          style={mediaStyle}
+          onLoadedMetadata={handleLoadedMetadata}
           onLoadedData={() => {
             reportMedia(true)
-            canvasRef.current?.requestFrame()
+            if (shouldUseAscii) canvasRef.current?.requestFrame()
           }}
           onCanPlay={(event) => {
-            if (effectiveConfig.isPlaying) {
+            if (effectivePlaying) {
               void event.currentTarget.play().catch(() => {})
             }
           }}
           onError={(event) => {
             const mediaError = event.currentTarget.error
-            const msg = mediaError?.message || `Could not decode video (code ${mediaError?.code ?? 'unknown'})`
+            const msg =
+              mediaError?.message || `Could not decode video (code ${mediaError?.code ?? 'unknown'})`
             reportMedia(false, msg)
           }}
         />
       )}
+
       {isImage && mediaUrl && (
         <img
           key={mediaUrl}
@@ -195,24 +348,27 @@ export default function WallpaperPage() {
           src={mediaUrl}
           crossOrigin="anonymous"
           alt=""
-          style={HIDDEN_MEDIA_STYLE}
+          style={mediaStyle}
           onLoad={() => {
             reportMedia(true)
-            canvasRef.current?.requestFrame()
+            if (shouldUseAscii) canvasRef.current?.requestFrame()
           }}
           onError={() => {
             reportMedia(false, 'Could not load selected wallpaper image')
           }}
         />
       )}
-      <WallpaperCanvas
-        ref={canvasRef}
-        config={effectiveConfig}
-        videoElement={isVideo ? videoEl : null}
-        imageElement={isImage ? imageEl : null}
-        ignoreVisibilityPause
-        onStats={() => {}}
-      />
+
+      {shouldUseAscii && (
+        <WallpaperCanvas
+          ref={canvasRef}
+          config={asciiConfig}
+          videoElement={isVideo ? videoEl : null}
+          imageElement={isImage ? imageEl : null}
+          ignoreVisibilityPause
+          onStats={() => {}}
+        />
+      )}
     </div>
   )
 }

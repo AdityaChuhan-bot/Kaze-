@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { BotAvatar, type BotAvatarType } from 'bot-avatars'
-import { Bot, ChevronDown, Heart, ImagePlus, LayoutGrid, PanelsTopLeft, Settings as Cog } from 'lucide-react'
+import { Bot, ChevronDown, Heart, ImagePlus, LayoutGrid, Monitor, PanelsTopLeft, Settings as Cog } from 'lucide-react'
 import { usePhoto } from '../../hooks/usePhoto'
 import type { ProviderLimits } from '../../hooks/useAiLimits'
 import { limitChoices, visibleLimits } from './AiOrbs'
@@ -9,6 +9,7 @@ import { cardCount, MAX_CARDS } from '../../lib/glance'
 import type { DockSide } from '../notch/ViewSwitcher'
 import type { AppsSide, DeskApps } from './AppsRow'
 import { COMPANION_MODES, COMPANION_SLEEPS, type CompanionMode, type CompanionSleeps } from './CompanionTile'
+import { WallpaperSettingsSection } from './WallpaperSettingsSection'
 
 const spring = { type: 'spring' as const, stiffness: 420, damping: 34 }
 
@@ -329,14 +330,15 @@ const More: React.FC<{ label: string; children: React.ReactNode }> = ({ label, c
 // ── Sections ────────────────────────────────────────────────────────────────
 
 /** The blocks of settings; a sidebar section shows one or more of them. */
-type PartId = 'glance' | 'companion' | 'closed' | 'apps' | 'tabs' | 'look' | 'general'
-type SectionId = 'notch' | 'companion' | 'layout' | 'general'
+type PartId = 'glance' | 'companion' | 'wallpaper' | 'closed' | 'apps' | 'tabs' | 'look' | 'general'
+export type SectionId = 'notch' | 'companion' | 'wallpaper' | 'layout' | 'general'
 
-/** Four sections, few enough to take in at once. A block marked `more` stays
+/** Five sections, few enough to take in at once. A block marked `more` stays
  *  folded until opened, so the page opens on what most people change. */
 const SECTIONS: { id: SectionId; label: string; icon: React.ReactNode; parts: { id: PartId; title: string; more?: boolean }[] }[] = [
   { id: 'notch', label: 'Home', icon: <LayoutGrid size={13} strokeWidth={2} />, parts: [{ id: 'glance', title: 'Cards' }, { id: 'closed', title: 'Closed notch' }] },
   { id: 'companion', label: 'Companion', icon: <Bot size={13} strokeWidth={2} />, parts: [{ id: 'companion', title: '' }] },
+  { id: 'wallpaper', label: 'Wallpaper', icon: <Monitor size={13} strokeWidth={2} />, parts: [{ id: 'wallpaper', title: '' }] },
   { id: 'layout', label: 'Look', icon: <PanelsTopLeft size={13} strokeWidth={2} />, parts: [{ id: 'look', title: '' }, { id: 'tabs', title: 'Tabs', more: true }, { id: 'apps', title: 'Apps bar', more: true }] },
   { id: 'general', label: 'General', icon: <Cog size={13} strokeWidth={2} />, parts: [{ id: 'general', title: '' }] },
 ]
@@ -348,6 +350,8 @@ interface SettingsPanelProps {
   aiLimits: ProviderLimits[] | null
   /** ScreenWise is installed, so the screen-time reading can be picked. */
   desktimeInstalled: boolean
+  /** Optional initial section to focus when opened from a specific card (e.g. Wallpaper). */
+  initialSection?: SectionId
 }
 
 /** The updater's state, as main/updater.ts reports it. */
@@ -418,10 +422,13 @@ export interface DisplayInfo {
  * left, one section at a time on the right as grouped rows, and every row
  * saying in plain words what it changes.
  */
-export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, aiLimits, desktimeInstalled }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange, aiLimits, desktimeInstalled, initialSection = 'notch' }) => {
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => onChange({ ...settings, [key]: value })
   const { photo, pick } = usePhoto()
-  const [section, setSection] = useState<SectionId>('notch')
+  const [section, setSection] = useState<SectionId>(initialSection)
+  useEffect(() => {
+    setSection(initialSection)
+  }, [initialSection])
   const [displays, setDisplays] = React.useState<DisplayInfo[]>([])
   // The Store build starts with Windows through Windows' own Startup page.
   const [store, setStore] = useState(false)
@@ -574,6 +581,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onChange
         </Group>
       </>
     ),
+    wallpaper: <WallpaperSettingsSection />,
     closed: (
       <>
         <Group>

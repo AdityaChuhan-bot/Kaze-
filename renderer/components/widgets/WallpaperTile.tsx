@@ -1,112 +1,243 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Film, Image as ImageIcon, MapPin, Power, Sparkles, SunMoon, Upload } from 'lucide-react'
+import {
+  AlertTriangle,
+  Film,
+  Image as ImageIcon,
+  Monitor,
+  Pause,
+  Play,
+  Power,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Upload,
+} from 'lucide-react'
 import { Tile, TileLabel } from '../ui/tile'
 import { BUILTIN_SCENES } from '../../engine/scenes'
-import type { WallpaperConfig } from '../../types/wallpaper'
+import type {
+  MonitorWallpaperConfig,
+  WallpaperPlaybackMode,
+  WallpaperSystemState,
+} from '../../types/wallpaper'
 
-export type WallpaperRuntimeStatus = 'idle' | 'starting' | 'active' | 'degraded' | 'error'
-
-export interface WallpaperStoreState {
-  enabled: boolean
-  config: Partial<WallpaperConfig> | null
-  activeFilePath: string | null
-  dynamicElementEnabled: boolean
-  latitude: number | null
-  longitude: number | null
-  mediaUrl?: string | null
-  status?: WallpaperRuntimeStatus
-  attachMode?: 'raised-ok' | 'classic-ok' | null
-  error?: string | null
-}
-
-const DEFAULT_SOURCE: WallpaperConfig['activeSource'] = { type: 'scene', id: 'sakura-dusk' }
-
-const INITIAL_STATE: WallpaperStoreState = {
-  enabled: false,
-  config: { activeSource: DEFAULT_SOURCE },
-  activeFilePath: null,
-  dynamicElementEnabled: true,
-  latitude: null,
-  longitude: null,
-  mediaUrl: null,
-  status: 'idle',
-  attachMode: null,
-  error: null,
-}
-
-/** Width to match the other glance tiles (see GlanceTiles.tsx's MEDIA_WIDTH/TASK_WIDTH). */
 export const WALLPAPER_WIDTH = 300
-/** Minimum readable width used on narrower displays before horizontal scroll engages. */
 export const WALLPAPER_MIN_WIDTH = 236
 
-export function WallpaperTile({ width = WALLPAPER_WIDTH }: { width?: number }) {
-  const [state, setState] = useState<WallpaperStoreState>(INITIAL_STATE)
-  const [tab, setTab] = useState<'source' | 'tint'>('source')
+const INITIAL_MONITOR: MonitorWallpaperConfig = {
+  sourceType: 'none',
+  filePath: null,
+  sceneId: null,
+  renderStyle: 'native',
+  isPlaying: true,
+  loop: true,
+  muted: true,
+  volume: 0.5,
+  playbackRate: 1,
+  scaleMode: 'cover',
+  position: 'center',
+  restartNonce: 0,
+}
+
+const INITIAL_STATE: WallpaperSystemState = {
+  enabled: false,
+  mode: 'independent',
+  shared: INITIAL_MONITOR,
+  sharedMediaUrl: null,
+  sharedMediaError: null,
+  displays: [],
+  offlineMonitors: [],
+  dynamicElementEnabled: false,
+  latitude: null,
+  longitude: null,
+  status: 'idle',
+  error: null,
+  syncEpoch: 0,
+}
+
+function baseName(filePath: string | null): string | null {
+  if (!filePath) return null
+  return filePath.split(/[\\/]/).pop() ?? filePath
+}
+
+function isVideoFile(filePath: string): boolean {
+  return /\.(mp4|m4v|webm|mkv|mov)$/i.test(filePath)
+}
+
+export function WallpaperTile({
+  width = WALLPAPER_WIDTH,
+  onOpenSettings,
+}: {
+  width?: number
+  onOpenSettings?: () => void
+}) {
+  const [state, setState] = useState<WallpaperSystemState>(INITIAL_STATE)
+  const [selectedDisplayId, setSelectedDisplayId] = useState<string>('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     window.bridge
-      ?.invoke<WallpaperStoreState>('wallpaper:getState')
-      .then((s) => {
-        if (!cancelled && s) setState(s)
+      ?.invoke<WallpaperSystemState>('wallpaper:getState')
+      .then((next) => {
+        if (!cancelled && next) {
+          setState(next)
+          if (next.displays.length > 0) {
+            setSelectedDisplayId((prev) =>
+              next.displays.some((d) => d.display.id === prev)
+                ? prev
+                : next.displays.find((d) => d.display.isPrimary)?.display.id ?? next.displays[0].display.id,
+            )
+          }
+        }
       })
       .catch(() => {})
-    const off = window.bridge?.on<WallpaperStoreState>('wallpaper:configChanged', (s) => {
-      if (s) setState(s)
+
+    const off = window.bridge?.on<WallpaperSystemState>('wallpaper:configChanged', (next) => {
+      if (!next) return
+      setState(next)
+      if (next.displays.length > 0) {
+        setSelectedDisplayId((prev) =>
+          next.displays.some((d) => d.display.id === prev)
+            ? prev
+            : next.displays.find((d) => d.display.isPrimary)?.display.id ?? next.displays[0].display.id,
+        )
+      }
     })
+
     return () => {
       cancelled = true
       off?.()
     }
   }, [])
 
-  const patch = async (p: Record<string, unknown>) => {
+  const run = async (fn: () => Promise<WallpaperSystemState | undefined>) => {
     if (!window.bridge) return
     setBusy(true)
     try {
-      const next = await window.bridge.invoke<WallpaperStoreState>('wallpaper:setConfig', p)
+      const next = await fn()
       if (next) setState(next)
     } catch (error) {
       setState((prev) => ({
         ...prev,
         status: 'error',
-        error: error instanceof Error ? error.message : 'Failed to update wallpaper settings',
+        error: error instanceof Error ? error.message : 'Failed to update wallpaper',
       }))
     } finally {
       setBusy(false)
     }
   }
 
-  const activeSource: WallpaperConfig['activeSource'] =
-    (state.config?.activeSource as WallpaperConfig['activeSource']) ?? DEFAULT_SOURCE
+  const isDuplicate = state.mode === 'duplicate'
+  const selectedEntry =
+    state.displays.find((d) => d.display.id === selectedDisplayId) ?? state.displays[0] ?? null
+  const activeConfig: MonitorWallpaperConfig = isDuplicate
+    ? state.shared
+    : selectedEntry?.assignedConfig ?? INITIAL_MONITOR
 
   const pickFile = async () => {
     if (!window.bridge) return
-    try {
-      const file = await window.bridge.invoke<string | null>('wallpaper:pickFile')
-      if (!file) return
-      const isVideo = /\.(mp4|mkv|webm|mov|m4v)$/i.test(file)
-      await patch({
-        enabled: true,
-        activeFilePath: file,
-        config: { ...state.config, activeSource: { type: isVideo ? 'video' : 'image', id: file } },
-      })
-    } catch (error) {
-      setState((prev) => ({
-        ...prev,
-        status: 'error',
-        error: error instanceof Error ? error.message : 'Could not open file picker',
-      }))
-    }
+    const file = await window.bridge.invoke<string | null>('wallpaper:pickFile')
+    if (!file) return
+    const sourceType = isVideoFile(file) ? 'video' : 'image'
+
+    await run(async () => {
+      if (isDuplicate || !selectedEntry) {
+        await window.bridge!.invoke<WallpaperSystemState>('wallpaper:setSharedConfig', {
+          sourceType,
+          filePath: file,
+          sceneId: null,
+          renderStyle: 'native',
+          isPlaying: true,
+        })
+      } else {
+        await window.bridge!.invoke<WallpaperSystemState>(
+          'wallpaper:setMonitorConfig',
+          selectedEntry.display.id,
+          {
+            sourceType,
+            filePath: file,
+            sceneId: null,
+            renderStyle: 'native',
+            isPlaying: true,
+          },
+        )
+      }
+      if (!state.enabled) {
+        return window.bridge!.invoke<WallpaperSystemState>('wallpaper:setEnabled', true)
+      }
+      return window.bridge!.invoke<WallpaperSystemState>('wallpaper:getState')
+    })
   }
 
-  const fileName = state.activeFilePath ? state.activeFilePath.split(/[\\/]/).pop() ?? state.activeFilePath : null
+  const pickScene = async (sceneId: string) => {
+    await run(async () => {
+      if (isDuplicate || !selectedEntry) {
+        await window.bridge!.invoke<WallpaperSystemState>('wallpaper:setSharedConfig', {
+          sourceType: 'scene',
+          sceneId,
+          filePath: null,
+          renderStyle: 'ascii',
+          isPlaying: true,
+        })
+      } else {
+        await window.bridge!.invoke<WallpaperSystemState>(
+          'wallpaper:setMonitorConfig',
+          selectedEntry.display.id,
+          {
+            sourceType: 'scene',
+            sceneId,
+            filePath: null,
+            renderStyle: 'ascii',
+            isPlaying: true,
+          },
+        )
+      }
+      if (!state.enabled) {
+        return window.bridge!.invoke<WallpaperSystemState>('wallpaper:setEnabled', true)
+      }
+      return window.bridge!.invoke<WallpaperSystemState>('wallpaper:getState')
+    })
+  }
+
+  const togglePlay = () => {
+    if (!selectedEntry && !isDuplicate) return
+    void run(() =>
+      isDuplicate
+        ? window.bridge!.invoke<WallpaperSystemState>('wallpaper:setSharedConfig', {
+            isPlaying: !state.shared.isPlaying,
+          })
+        : window.bridge!.invoke<WallpaperSystemState>(
+            'wallpaper:controlMonitor',
+            selectedEntry!.display.id,
+            'toggle',
+          ),
+    )
+  }
+
+  const restartPlayback = () => {
+    if (!selectedEntry && !isDuplicate) return
+    void run(() =>
+      isDuplicate
+        ? window.bridge!.invoke<WallpaperSystemState>('wallpaper:controlAll', 'restart')
+        : window.bridge!.invoke<WallpaperSystemState>(
+            'wallpaper:controlMonitor',
+            selectedEntry!.display.id,
+            'restart',
+          ),
+    )
+  }
+
+  const fileName = baseName(activeConfig.filePath)
   const activeScene =
-    activeSource.type === 'scene'
-      ? BUILTIN_SCENES.find((scene) => scene.id === activeSource.id) ?? BUILTIN_SCENES[0]
+    activeConfig.sourceType === 'scene'
+      ? BUILTIN_SCENES.find((s) => s.id === activeConfig.sceneId) ?? BUILTIN_SCENES[0]
       : null
-  const hasError = Boolean(state.error)
+  const activeLabel =
+    activeConfig.sourceType === 'none'
+      ? 'No video assigned'
+      : fileName ?? activeScene?.name ?? 'Live Wallpaper'
+
+  const activeError = isDuplicate ? state.sharedMediaError ?? state.error : selectedEntry?.error ?? state.error
   const statusLabel = !state.enabled
     ? 'Off'
     : state.status === 'error'
@@ -115,12 +246,14 @@ export function WallpaperTile({ width = WALLPAPER_WIDTH }: { width?: number }) {
         ? 'Fallback'
         : state.status === 'starting'
           ? 'Starting'
-          : 'Live'
+          : state.displays.length > 1
+            ? `${state.displays.length}x Live`
+            : 'Live'
 
   return (
     <Tile width={width} label="Live Wallpaper">
       <div className="flex h-full min-w-0 flex-col justify-between gap-1.5">
-        {/* Header: title, status badge, Source/Tint switcher, power button */}
+        {/* Header: title, status badge, full multi-monitor settings button, power */}
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <TileLabel className="truncate">Live Wallpaper</TileLabel>
@@ -140,30 +273,30 @@ export function WallpaperTile({ width = WALLPAPER_WIDTH }: { width?: number }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setTab((current) => (current === 'source' ? 'tint' : 'source'))
-              }}
-              title={tab === 'source' ? 'Time-of-day tint settings' : 'Scenes and files'}
-              aria-label={tab === 'source' ? 'Time-of-day tint settings' : 'Scenes and files'}
-              className={`flex h-5 items-center gap-1 rounded-full px-1.5 text-[9.5px] font-medium transition-colors cursor-pointer ${
-                tab === 'tint'
-                  ? 'bg-white/15 text-white'
-                  : 'bg-white/[0.06] text-white/55 hover:bg-white/[0.12] hover:text-white'
-              }`}
-            >
-              <SunMoon className="h-2.5 w-2.5" />
-              <span>{tab === 'tint' ? 'Scenes' : 'Tint'}</span>
-            </button>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onOpenSettings()
+                }}
+                title="Multi-monitor wallpaper settings"
+                aria-label="Multi-monitor wallpaper settings"
+                className="flex h-5 items-center gap-1 rounded-full bg-white/[0.06] px-1.5 text-[9.5px] font-medium text-white/60 transition-colors hover:bg-white/[0.14] hover:text-white cursor-pointer"
+              >
+                <SlidersHorizontal className="h-2.5 w-2.5" />
+                <span>Displays</span>
+              </button>
+            )}
 
             <button
               type="button"
               disabled={busy}
               onClick={(e) => {
                 e.stopPropagation()
-                void patch({ enabled: !state.enabled })
+                void run(() =>
+                  window.bridge!.invoke<WallpaperSystemState>('wallpaper:setEnabled', !state.enabled),
+                )
               }}
               className={`flex h-5 w-5 items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
                 state.enabled ? 'bg-white text-zinc-950' : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.16]'
@@ -176,132 +309,167 @@ export function WallpaperTile({ width = WALLPAPER_WIDTH }: { width?: number }) {
           </div>
         </div>
 
-        {/* Active error / warning line if attachment or media load failed */}
-        {hasError && (
-          <div
-            title={state.error ?? undefined}
-            className="flex items-center gap-1 rounded-[8px] border border-amber-400/20 bg-amber-500/10 px-1.5 py-0.5 text-[10px] leading-tight text-amber-200"
-          >
-            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-300" />
-            <span className="min-w-0 truncate">{state.error}</span>
-          </div>
-        )}
-
-        {tab === 'source' ? (
-          <div className="flex min-h-0 flex-1 flex-col justify-between gap-1.5">
-            {/* Active source summary + local file picker */}
-            <div className="flex items-center justify-between gap-1.5 rounded-[10px] border border-white/[0.06] bg-white/[0.04] px-2 py-1">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {activeSource.type === 'video' ? (
-                  <Film className="h-3 w-3 shrink-0 text-sky-300" />
-                ) : activeSource.type === 'image' ? (
-                  <ImageIcon className="h-3 w-3 shrink-0 text-violet-300" />
-                ) : (
-                  <Sparkles className="h-3 w-3 shrink-0 text-white/60" />
-                )}
-                <span className="truncate text-[11px] font-medium text-white/90" title={fileName ?? activeScene?.name}>
-                  {fileName ?? activeScene?.name ?? 'Sakura Dusk'}
-                </span>
-              </div>
+        {/* Mode toggle + compact monitor selector strip */}
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex shrink-0 rounded-full bg-white/[0.06] p-[2px]">
+            {(
+              [
+                { id: 'independent', label: 'Per-Screen' },
+                { id: 'duplicate', label: 'Duplicate' },
+              ] as const satisfies readonly { id: WallpaperPlaybackMode; label: string }[]
+            ).map((opt) => (
               <button
+                key={opt.id}
                 type="button"
+                disabled={busy}
                 onClick={(e) => {
                   e.stopPropagation()
-                  void pickFile()
+                  void run(() =>
+                    window.bridge!.invoke<WallpaperSystemState>('wallpaper:setMode', opt.id),
+                  )
                 }}
-                className="flex shrink-0 items-center gap-1 rounded-full bg-white/[0.1] px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-white/[0.2] cursor-pointer"
+                className={`rounded-full px-1.5 py-[2px] text-[9px] font-medium transition-colors cursor-pointer ${
+                  state.mode === opt.id
+                    ? 'bg-white/[0.2] text-white'
+                    : 'text-white/45 hover:text-white/80'
+                }`}
               >
-                <Upload className="h-2.5 w-2.5" />
-                <span>File</span>
+                {opt.label}
               </button>
-            </div>
+            ))}
+          </div>
 
-            {/* Built-in scenes (scrollable horizontally/vertically inside tile without clipping) */}
-            <div
-              onWheel={(e) => e.stopPropagation()}
-              className="flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto pr-0.5 [scrollbar-width:none]"
-            >
-              {BUILTIN_SCENES.map((scene) => {
-                const selected = activeSource.type === 'scene' && activeSource.id === scene.id
+          {!isDuplicate && state.displays.length > 0 && (
+            <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
+              {state.displays.map((item, idx) => {
+                const selected = item.display.id === selectedEntry?.display.id
                 return (
                   <button
-                    key={scene.id}
+                    key={item.display.id}
                     type="button"
+                    title={`${item.display.label} (${item.display.resolutionLabel})`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      void patch({
-                        enabled: true,
-                        activeFilePath: null,
-                        config: { ...state.config, activeSource: { type: 'scene', id: scene.id } },
-                      })
+                      setSelectedDisplayId(item.display.id)
                     }}
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium leading-tight transition-colors cursor-pointer ${
+                    className={`flex h-4 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[9px] font-semibold transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-white text-zinc-950'
-                        : 'bg-white/[0.07] text-zinc-200 hover:bg-white/[0.15]'
+                        ? 'bg-white text-black'
+                        : 'bg-white/[0.07] text-white/60 hover:bg-white/[0.14] hover:text-white'
                     }`}
                   >
-                    {scene.name}
+                    <Monitor className="h-2.5 w-2.5" />
+                    <span>{idx + 1}</span>
                   </button>
                 )
               })}
             </div>
+          )}
+        </div>
+
+        {/* Active error banner */}
+        {activeError && (
+          <div
+            title={activeError}
+            className="flex items-center gap-1 rounded-[8px] border border-amber-400/20 bg-amber-500/10 px-1.5 py-0.5 text-[9.5px] leading-tight text-amber-200"
+          >
+            <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-300" />
+            <span className="min-w-0 truncate">{activeError}</span>
           </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col justify-center gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-white/75">Time-of-day tint</span>
+        )}
+
+        {/* Active media bar + playback controls */}
+        <div className="flex items-center justify-between gap-1 rounded-[10px] border border-white/[0.06] bg-white/[0.04] px-2 py-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {activeConfig.sourceType === 'video' ? (
+              <Film className="h-3 w-3 shrink-0 text-sky-300" />
+            ) : activeConfig.sourceType === 'image' ? (
+              <ImageIcon className="h-3 w-3 shrink-0 text-violet-300" />
+            ) : activeConfig.sourceType === 'scene' ? (
+              <Sparkles className="h-3 w-3 shrink-0 text-white/65" />
+            ) : (
+              <Monitor className="h-3 w-3 shrink-0 text-white/35" />
+            )}
+            <span
+              className={`truncate text-[10.5px] font-medium ${
+                activeConfig.sourceType === 'none' ? 'text-white/40 italic' : 'text-white/90'
+              }`}
+              title={activeConfig.filePath ?? activeLabel}
+            >
+              {activeLabel}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {activeConfig.sourceType !== 'none' && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    togglePlay()
+                  }}
+                  title={activeConfig.isPlaying ? 'Pause' : 'Play'}
+                  aria-label={activeConfig.isPlaying ? 'Pause wallpaper' : 'Play wallpaper'}
+                  className="grid h-5 w-5 place-items-center rounded-full bg-white/[0.08] text-white/80 hover:bg-white/[0.18] cursor-pointer"
+                >
+                  {activeConfig.isPlaying ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    restartPlayback()
+                  }}
+                  title="Restart"
+                  aria-label="Restart wallpaper"
+                  className="grid h-5 w-5 place-items-center rounded-full bg-white/[0.08] text-white/75 hover:bg-white/[0.18] cursor-pointer"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation()
+                void pickFile()
+              }}
+              className="flex h-5 shrink-0 items-center gap-1 rounded-full bg-white/[0.12] px-2 text-[9.5px] font-medium text-white transition-colors hover:bg-white/[0.22] cursor-pointer"
+            >
+              <Upload className="h-2.5 w-2.5" />
+              <span>Video</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Built-in ASCII scenes */}
+        <div
+          onWheel={(e) => e.stopPropagation()}
+          className="flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto pr-0.5 [scrollbar-width:none]"
+        >
+          {BUILTIN_SCENES.map((scene) => {
+            const selected = activeConfig.sourceType === 'scene' && activeConfig.sceneId === scene.id
+            return (
               <button
+                key={scene.id}
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
-                  void patch({ dynamicElementEnabled: !state.dynamicElementEnabled })
+                  void pickScene(scene.id)
                 }}
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
-                  state.dynamicElementEnabled
-                    ? 'bg-white text-zinc-950'
-                    : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14]'
+                className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium leading-tight transition-colors cursor-pointer ${
+                  selected ? 'bg-white text-zinc-950' : 'bg-white/[0.07] text-zinc-200 hover:bg-white/[0.15]'
                 }`}
               >
-                {state.dynamicElementEnabled ? 'On' : 'Off'}
+                {scene.name}
               </button>
-            </div>
-
-            {state.dynamicElementEnabled ? (
-              <div className="flex items-center gap-1.5">
-                <MapPin className="h-3 w-3 shrink-0 text-white/45" />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Latitude"
-                  defaultValue={state.latitude ?? ''}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => {
-                    const parsed = e.target.value.trim() ? Number(e.target.value) : null
-                    void patch({ latitude: parsed !== null && Number.isFinite(parsed) ? parsed : null })
-                  }}
-                  className="h-[24px] min-w-0 flex-1 rounded-[8px] bg-white/[0.08] px-2 text-[10.5px] text-zinc-100 outline-none placeholder:text-white/30 focus:bg-white/[0.13]"
-                />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Longitude"
-                  defaultValue={state.longitude ?? ''}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => {
-                    const parsed = e.target.value.trim() ? Number(e.target.value) : null
-                    void patch({ longitude: parsed !== null && Number.isFinite(parsed) ? parsed : null })
-                  }}
-                  className="h-[24px] min-w-0 flex-1 rounded-[8px] bg-white/[0.08] px-2 text-[10.5px] text-zinc-100 outline-none placeholder:text-white/30 focus:bg-white/[0.13]"
-                />
-              </div>
-            ) : (
-              <span className="text-[10.5px] leading-snug text-white/40">
-                Uses your scene or media colors without solar tinting.
-              </span>
-            )}
-          </div>
-        )}
+            )
+          })}
+        </div>
       </div>
     </Tile>
   )

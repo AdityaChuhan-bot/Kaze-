@@ -6,7 +6,7 @@ import { NotchChassis, CHROME_X, CHROME_Y, PAD } from '../components/notch/Notch
 import { AmbientVideo } from '../components/notch/AmbientVideo'
 import { CollapsedStatus, type Moment } from '../components/notch/CollapsedStatus'
 import { ViewRail, RailButton, type ViewDefinition } from '../components/notch/ViewSwitcher'
-import { SettingsPanel, DEFAULT_SETTINGS, DOCK_SCALE, SETTINGS_PANE, type Settings } from '../components/widgets/SettingsPanel'
+import { SettingsPanel, DEFAULT_SETTINGS, DOCK_SCALE, SETTINGS_PANE, type SectionId, type Settings } from '../components/widgets/SettingsPanel'
 import { DeskView, DESK_WIDTH, DESK_HEIGHT } from '../components/widgets/DeskView'
 import { AppsRow } from '../components/widgets/AppsRow'
 import { useFocusLog } from '../hooks/useFocusLog'
@@ -86,6 +86,7 @@ export default function HomePage() {
   const reminders = useReminders()
   const focusLog = useFocusLog(timer)
   const [view, setView] = useState('glance')
+  const [settingsSection, setSettingsSection] = useState<SectionId>('notch')
   // A file dragged over the notch from outside: open Files, where the shelf is
   // waiting to take it.
   const [dragging, setDragging] = useState(false)
@@ -692,7 +693,15 @@ export default function HomePage() {
                             width={slotWidths.status}
                           />
                         )}
-                        {showWallpaper && <WallpaperTile width={slotWidths.wallpaper} />}
+                        {showWallpaper && (
+                          <WallpaperTile
+                            width={slotWidths.wallpaper}
+                            onOpenSettings={() => {
+                              setSettingsSection('wallpaper')
+                              setView('settings')
+                            }}
+                          />
+                        )}
                         <AiOrbs providers={aiShown} tint={orbTint} />
                       </div>
                       {glanceOverflows && scrollEdge.left && (
@@ -762,7 +771,13 @@ export default function HomePage() {
                   ) : view === 'files' ? (
                     <FileStrip accent={accent} dragging={dragging} onCount={setShelfCount} />
                   ) : view === 'settings' ? (
-                    <SettingsPanel settings={settings} onChange={setSettings} aiLimits={aiLimits} desktimeInstalled={screenTime.installed} />
+                    <SettingsPanel
+                      settings={settings}
+                      onChange={setSettings}
+                      aiLimits={aiLimits}
+                      desktimeInstalled={screenTime.installed}
+                      initialSection={settingsSection}
+                    />
                   ) : (
                     <DeskView
                       avatar={settings.avatar}

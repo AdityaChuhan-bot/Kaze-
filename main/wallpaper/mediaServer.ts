@@ -17,12 +17,21 @@ const MIME_BY_EXT: Record<string, string> = {
   '.bmp': 'image/bmp',
 }
 
+interface MediaEntry {
+  id: string
+  filePath: string
+  ext: string
+  mime: string
+}
+
 const sessionToken = crypto.randomBytes(24).toString('hex')
 let server: http.Server | null = null
 let listenPort: number | null = null
-let activePath: string | null = null
-let activeMime = 'application/octet-stream'
-let mediaVersion = 0
+let nextMediaId = 1
+
+/** Multi-file registry so multiple monitors can stream distinct videos simultaneously. */
+const entriesById = new Map<string, MediaEntry>()
+const idByPath = new Map<string, string>()
 
 function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
   const method = req.method ?? 'GET'
@@ -34,15 +43,24 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
 
   const pathname = (req.url ?? '').split('?')[0]
   const expectedPrefix = `/media/${sessionToken}/`
-  if (!pathname.startsWith(expectedPrefix) || !activePath) {
+  if (!pathname.startsWith(expectedPrefix)) {
     res.writeHead(404)
     res.end('Not found')
     return
   }
 
+  const segment = pathname.slice(expectedPrefix.length)
+  const idPart = segment.split('.')[0]
+  const entry = entriesById.get(idPart)
+  if (!entry) {
+    res.writeHead(404)
+    res.end('Media entry not found')
+    return
+  }
+
   let stat: fs.Stats
   try {
-    stat = fs.statSync(activePath)
+    stat = fs.statSync(entry.filePath)
     if (!stat.isFile()) {
       res.writeHead(404)
       res.end('Not a file')
@@ -56,7 +74,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
 
   const total = stat.size
   const baseHeaders: http.OutgoingHttpHeaders = {
-    'Content-Type': activeMime,
+    'Content-Type': entry.mime,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
@@ -106,7 +124,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
       return
     }
 
-    const stream = fs.createReadStream(activePath, { start, end })
+    const stream = fs.createReadStream(entry.filePath, { start, end })
     stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500)
       res.end()
@@ -126,7 +144,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     return
   }
 
-  const stream = fs.createReadStream(activePath)
+  const stream = fs.createReadStream(entry.filePath)
   stream.on('error', () => {
     if (!res.headersSent) res.writeHead(500)
     res.end()
@@ -161,11 +179,18 @@ function ensureStarted(): Promise<number> {
   })
 }
 
-export async function setActiveMediaFile(
-  filePath: string | null,
-): Promise<{ url: string | null; error: string | null }> {
+export interface MediaRegistrationResult {
+  url: string | null
+  error: string | null
+}
+
+/**
+ * Registers a local video or image file for loopback HTTP Range streaming.
+ * Returns a stable URL per file path so duplicate-mode monitors and UI previews
+ * reuse the same endpoint without forcing video reloads.
+ */
+export async function registerMediaFile(filePath: string | null): Promise<MediaRegistrationResult> {
   if (!filePath) {
-    activePath = null
     return { url: null, error: null }
   }
 
@@ -173,32 +198,38 @@ export async function setActiveMediaFile(
   const ext = path.extname(resolved).toLowerCase()
   const mime = MIME_BY_EXT[ext]
   if (!mime) {
-    activePath = null
     return { url: null, error: `Unsupported wallpaper file format (${ext || 'unknown'})` }
   }
 
   try {
     const stat = fs.statSync(resolved)
     if (!stat.isFile()) {
-      activePath = null
       return { url: null, error: 'Selected wallpaper path is not a file' }
     }
   } catch {
-    activePath = null
     return { url: null, error: `Wallpaper file not found: ${path.basename(resolved)}` }
   }
 
   try {
     const port = await ensureStarted()
-    activePath = resolved
-    activeMime = mime
-    mediaVersion += 1
+    const existingId = idByPath.get(resolved)
+    if (existingId && entriesById.has(existingId)) {
+      return {
+        url: `http://127.0.0.1:${port}/media/${sessionToken}/${existingId}${ext}`,
+        error: null,
+      }
+    }
+
+    const id = String(nextMediaId++)
+    const entry: MediaEntry = { id, filePath: resolved, ext, mime }
+    entriesById.set(id, entry)
+    idByPath.set(resolved, id)
+
     return {
-      url: `http://127.0.0.1:${port}/media/${sessionToken}/${mediaVersion}${ext}`,
+      url: `http://127.0.0.1:${port}/media/${sessionToken}/${id}${ext}`,
       error: null,
     }
   } catch (error) {
-    activePath = null
     return {
       url: null,
       error: error instanceof Error ? error.message : 'Failed to start local media server',
@@ -206,8 +237,27 @@ export async function setActiveMediaFile(
   }
 }
 
+/** Releases media registrations that are no longer referenced by any monitor or shared config. */
+export function pruneMediaFiles(referencedPaths: Iterable<string>) {
+  const keep = new Set<string>()
+  for (const p of referencedPaths) {
+    if (p) keep.add(path.resolve(p))
+  }
+  for (const [resolvedPath, id] of idByPath.entries()) {
+    if (!keep.has(resolvedPath)) {
+      idByPath.delete(resolvedPath)
+      entriesById.delete(id)
+    }
+  }
+}
+
+export function getRegisteredMediaCount(): number {
+  return entriesById.size
+}
+
 export function stopMediaServer() {
-  activePath = null
+  entriesById.clear()
+  idByPath.clear()
   listenPort = null
   if (server) {
     try {

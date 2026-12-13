@@ -10,20 +10,71 @@ import { randomUUID } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 
-/** Persisted live-wallpaper state: which scene/video/image is active and how
- *  it's rendered. Mirrors (a subset of) renderer/types/wallpaper.ts's
- *  WallpaperConfig — kept separate so the main process doesn't import
- *  renderer code, and only the fields the main process needs to restore on
- *  launch and hand to a freshly-created wallpaper window live here. */
+export type WallpaperPlaybackMode = 'independent' | 'duplicate'
+export type WallpaperScaleMode = 'cover' | 'contain' | 'fill'
+export type WallpaperPositionMode = 'center' | 'top' | 'bottom' | 'left' | 'right'
+export type WallpaperRenderStyle = 'native' | 'ascii'
+
+export interface PersistedRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface PersistedDisplayInfo {
+  id: string
+  stableKey: string
+  label: string
+  bounds: PersistedRect
+  physicalBounds: PersistedRect
+  scaleFactor: number
+  rotation: number
+  isPrimary: boolean
+}
+
+export interface MonitorWallpaperConfig {
+  /** 'none' shows an empty idle state until media or a scene is assigned. */
+  sourceType: 'none' | 'video' | 'image' | 'scene'
+  /** Absolute file path for video/image sources. */
+  filePath: string | null
+  /** Built-in ASCII scene id when sourceType === 'scene'. */
+  sceneId: string | null
+  /** 'native' uses GPU-accelerated <video>/<img>; 'ascii' renders via AsciiRenderer. */
+  renderStyle: WallpaperRenderStyle
+  isPlaying: boolean
+  loop: boolean
+  muted: boolean
+  /** Audio volume 0..1 when unmuted. */
+  volume: number
+  playbackRate: number
+  scaleMode: WallpaperScaleMode
+  position: WallpaperPositionMode
+  /** Optional per-display framing overrides used only while in Duplicate mode. */
+  duplicateScaleMode?: WallpaperScaleMode | null
+  duplicatePosition?: WallpaperPositionMode | null
+  /** Optional ASCII renderer overrides when using built-in scenes or ASCII filter. */
+  asciiConfig?: Record<string, unknown> | null
+  /** Monotonically incremented on explicit Restart actions so renderer seeks to 0. */
+  restartNonce?: number
+}
+
+/** Persisted multi-monitor live-wallpaper state stored in desknotch-store.json. */
 export interface WallpaperStoreState {
   enabled: boolean
-  /** Full WallpaperConfig as the renderer understands it, stored opaquely. */
-  config: Record<string, unknown> | null
-  /** Absolute path of the active video/image file, if activeSource is one of those. */
-  activeFilePath: string | null
+  mode: WallpaperPlaybackMode
+  /** Shared source & settings used when mode === 'duplicate'. */
+  shared: MonitorWallpaperConfig
+  /** Per-monitor assignments keyed by stable display id (retained when disconnected). */
+  monitors: Record<string, MonitorWallpaperConfig>
+  /** Last known display topology so offline monitor assignments remain recognizable. */
+  lastKnownDisplays: PersistedDisplayInfo[]
   dynamicElementEnabled: boolean
   latitude: number | null
   longitude: number | null
+  /** Legacy fields kept optional for seamless migration from earlier releases. */
+  config?: Record<string, unknown> | null
+  activeFilePath?: string | null
 }
 
 export interface StoreShape {
