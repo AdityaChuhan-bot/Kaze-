@@ -7,7 +7,7 @@ import { stopMediaIpc } from './ipc/media'
 import { stopPrivacyIpc } from './ipc/privacy'
 import { stopUsageIpc } from './ipc/usage'
 import { startScreenshotWatch, stopScreenshotWatch } from './ipc/screenshots'
-import { setupNotchWindows } from './display'
+import { notchWindows, setupNotchWindows } from './display'
 import { applyContentProtection } from './ipc/system'
 import { startUpdater } from './updater'
 import { checkAndApplyFullscreenState, isTucked, stopFullscreenWatch } from './fullscreen'
@@ -153,7 +153,7 @@ app.whenReady().then(() => {
   ipcMain.handle('notch:tucked', (event) => isTucked(BrowserWindow.fromWebContents(event.sender)?.id ?? -1))
 
   ipcMain.on('notch:playback_session', (_event, session: any) => {
-    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('notch:playback_session', session)
+    for (const [, window] of notchWindows()) window.webContents.send('notch:playback_session', session)
   })
 
   // Handlers first, so a window created later (another display, or 'All')

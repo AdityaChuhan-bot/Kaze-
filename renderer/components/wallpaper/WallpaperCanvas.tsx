@@ -5,6 +5,7 @@ import { EngineStats, WallpaperConfig } from '../../types/wallpaper';
 export interface WallpaperCanvasHandle {
   captureSnapshot: () => string | null;
   requestFrame: () => void;
+  resize: () => void;
 }
 
 interface WallpaperCanvasProps {
@@ -29,6 +30,9 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
       },
       requestFrame: () => {
         rendererRef.current?.requestFrame();
+      },
+      resize: () => {
+        rendererRef.current?.resize();
       },
     }));
 
@@ -64,11 +68,15 @@ export const WallpaperCanvas = forwardRef<WallpaperCanvasHandle, WallpaperCanvas
         renderer.setPointer(nx, ny);
       };
 
+      const resizeObserver =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+      resizeObserver?.observe(canvas);
       window.addEventListener('resize', handleResize);
       window.addEventListener('pointermove', handlePointerMove, { passive: true });
 
       return () => {
         if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        resizeObserver?.disconnect();
         window.removeEventListener('resize', handleResize);
         window.removeEventListener('pointermove', handlePointerMove);
         renderer.destroy();

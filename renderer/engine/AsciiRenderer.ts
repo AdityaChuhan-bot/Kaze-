@@ -195,17 +195,22 @@ export class AsciiRenderer {
 
   public resize(): void {
     const parent = this.canvas.parentElement;
-    const width = parent ? parent.clientWidth : window.innerWidth;
-    const height = parent ? parent.clientHeight : window.innerHeight;
+    const rect = this.canvas.getBoundingClientRect();
+    const width = Math.round(rect.width || (parent ? parent.clientWidth : window.innerWidth));
+    const height = Math.round(rect.height || (parent ? parent.clientHeight : window.innerHeight));
     if (width <= 0 || height <= 0) return;
 
-    this.dpr =
+    const baseDpr =
       this.config.performance === 'eco'
         ? 1
         : Math.min(window.devicePixelRatio || 1, 1.5);
+    const MAX_BACKING_DIM = 8192;
+    const maxAxis = Math.max(width, height);
+    // Keep ultra-wide / multi-4K virtual desktops safely within GPU canvas limits while preserving exact aspect ratio.
+    this.dpr = Math.max(0.5, Math.min(baseDpr, MAX_BACKING_DIM / maxAxis));
 
-    this.canvas.width = Math.floor(width * this.dpr);
-    this.canvas.height = Math.floor(height * this.dpr);
+    this.canvas.width = Math.max(1, Math.round(width * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(height * this.dpr));
 
     const effectiveFontPx = this.getEffectiveCellHeight();
     this.cellH = Math.max(8, Math.round(effectiveFontPx * this.dpr));

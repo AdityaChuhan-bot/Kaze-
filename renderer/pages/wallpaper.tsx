@@ -99,11 +99,22 @@ export default function WallpaperPage() {
     })
     const offPause = window.bridge.on('wallpaper:pause', () => setPaused(true))
     const offResume = window.bridge.on('wallpaper:resume', () => setPaused(false))
+    let boundsRafId: number | null = null
+    const offBounds = window.bridge.on('wallpaper:displayBoundsChanged', () => {
+      canvasRef.current?.resize()
+      if (boundsRafId !== null) cancelAnimationFrame(boundsRafId)
+      boundsRafId = requestAnimationFrame(() => {
+        boundsRafId = null
+        canvasRef.current?.resize()
+      })
+    })
     return () => {
       cancelled = true
+      if (boundsRafId !== null) cancelAnimationFrame(boundsRafId)
       offConfig()
       offPause()
       offResume()
+      offBounds()
     }
   }, [reportMedia])
 
